@@ -4,7 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.View
 import androidx.appcompat.app.AppCompatActivity
-import com.example.homeease.data.SampleData
+import com.example.homeease.data.FirebaseRepository
 import com.example.homeease.databinding.ActivityLoginBinding
 import com.example.homeease.model.UserRole
 import com.example.homeease.ui.customer.ProviderListActivity
@@ -17,16 +17,27 @@ class LoginActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        SampleData.ensureSeeded()
-
-        // Skip login if already signed in during this session
-        SampleData.currentUser?.let {
-            routeForRole(it.role)
-            return
-        }
-
         binding = ActivityLoginBinding.inflate(layoutInflater)
         setContentView(binding.root)
+
+        // Auto-route if already signed in with Firebase Auth
+        val existingUid = FirebaseRepository.currentUid()
+        if (existingUid != null) {
+            val cached = FirebaseRepository.currentUser
+            if (cached != null) {
+                routeForRole(cached.role)
+                return
+            }
+            setLoading(true)
+            FirebaseRepository.fetchUserProfile(existingUid) { result ->
+                setLoading(false)
+                result.onSuccess { user ->
+                    routeForRole(user.role)
+                }.onFailure {
+                    FirebaseRepository.logout()
+                }
+            }
+        }
 
         binding.btnDemoCustomer.setOnClickListener {
             binding.etEmail.setText("maria@homeease.ph")
@@ -55,6 +66,11 @@ class LoginActivity : AppCompatActivity() {
         binding.tvLoginError.visibility = View.GONE
     }
 
+    private fun setLoading(loading: Boolean) {
+        binding.btnLogin.isEnabled = !loading
+        binding.btnLogin.text = if (loading) "Signing in..." else "Log In"
+    }
+
     private fun attemptLogin() {
         clearErrors()
         val email = binding.etEmail.text?.toString().orEmpty()
@@ -67,14 +83,17 @@ class LoginActivity : AppCompatActivity() {
         binding.tilPassword.error = passwordError
         if (emailError != null || passwordError != null) return
 
-        val user = SampleData.login(email, password)
-        if (user == null) {
-            binding.tvLoginError.text = "Invalid email or password. Try a demo account below."
-            binding.tvLoginError.visibility = View.VISIBLE
-            return
+        setLoading(true)
+        FirebaseRepository.loginUser(email, password) { result ->
+            setLoading(false)
+            result.onSuccess { user ->
+                routeForRole(user.role)
+            }.onFailure { err ->
+                binding.tvLoginError.text = err.message
+                    ?: "Invalid email or password. If this is a new account, tap Create Account."
+                binding.tvLoginError.visibility = View.VISIBLE
+            }
         }
-
-        routeForRole(user.role)
     }
 
     private fun routeForRole(role: UserRole) {

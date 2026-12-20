@@ -162,8 +162,8 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Phase 1 Local Demo Accounts"
-                    android:textColor="@color/text_primary"
+                    android:text="Connected to Firebase (homeease-b359f)"
+                    android:textColor="@color/primary"
                     android:textSize="13sp"
                     android:textStyle="bold" />
 
@@ -171,7 +171,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:text="Tap a role below to autofill mock credentials (no Firebase yet):"
+                    android:text="Sign in with a registered Firebase account, or tap Create Account to register as a Customer or Service Provider."
                     android:textColor="@color/text_secondary"
                     android:textSize="12sp" />
 

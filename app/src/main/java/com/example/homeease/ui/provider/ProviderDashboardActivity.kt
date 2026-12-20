@@ -11,10 +11,12 @@ import com.example.homeease.R
 import com.example.homeease.adapter.ConfirmedJobAdapter
 import com.example.homeease.adapter.ProviderRequestAdapter
 import com.example.homeease.adapter.ScheduleTimelineAdapter
-import com.example.homeease.data.SampleData
+import com.example.homeease.data.FirebaseRepository
 import com.example.homeease.databinding.ActivityProviderDashboardBinding
+import com.example.homeease.model.Availability
 import com.example.homeease.model.Booking
 import com.example.homeease.model.BookingStatus
+import com.example.homeease.model.ProviderProfile
 import com.example.homeease.model.ScheduleTimelineItem
 import com.example.homeease.ui.auth.LoginActivity
 import com.example.homeease.ui.shared.BookingDetailsActivity
@@ -32,11 +34,14 @@ class ProviderDashboardActivity : AppCompatActivity() {
     private lateinit var confirmedAdapter: ConfirmedJobAdapter
     private lateinit var timelineAdapter: ScheduleTimelineAdapter
 
-    private var selectedScheduleDate: String = DateTimeUtils.dateOffsetFromToday(1) // tomorrow has demo conflict + confirmed job
+    private var selectedScheduleDate: String = DateTimeUtils.dateOffsetFromToday(1)
+    private var providerProfile: ProviderProfile? = null
+    private var availabilityList: List<Availability> = emptyList()
+    private var allBookings: List<Booking> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val user = SampleData.currentUser
+        val user = FirebaseRepository.currentUser
         if (user == null) {
             startActivity(Intent(this, LoginActivity::class.java))
             finish()
@@ -45,9 +50,7 @@ class ProviderDashboardActivity : AppCompatActivity() {
 
         binding = ActivityProviderDashboardBinding.inflate(layoutInflater)
         setContentView(binding.root)
-
-        val profile = SampleData.getProviderById(user.userId)
-        binding.tvProviderSubtitle.text = profile?.businessName ?: user.fullName
+        binding.tvProviderSubtitle.text = user.fullName
 
         requestAdapter = ProviderRequestAdapter(
             items = emptyList(),
@@ -78,7 +81,7 @@ class ProviderDashboardActivity : AppCompatActivity() {
                 val isRequests = tab.position == 0
                 binding.layoutRequestsTab.visibility = if (isRequests) View.VISIBLE else View.GONE
                 binding.layoutScheduleTab.visibility = if (isRequests) View.GONE else View.VISIBLE
-                if (!isRequests) loadScheduleTab()
+                if (!isRequests) renderScheduleTab()
             }
             override fun onTabUnselected(tab: TabLayout.Tab) = Unit
             override fun onTabReselected(tab: TabLayout.Tab) = Unit
@@ -87,42 +90,59 @@ class ProviderDashboardActivity : AppCompatActivity() {
         binding.cardScheduleDate.setOnClickListener { openScheduleDatePicker() }
 
         setupBottomNav()
-        refreshAll()
+        refreshAllFromFirebase()
     }
 
     override fun onResume() {
         super.onResume()
         if (::binding.isInitialized) {
             binding.bottomNav.selectedItemId = R.id.nav_dashboard
-            SampleData.expireOverduePendingBookings()
-            refreshAll()
+            refreshAllFromFirebase()
         }
     }
 
-    private fun refreshAll() {
-        val user = SampleData.currentUser ?: return
-        val allBookings = SampleData.getBookingsForProvider(user.userId)
-        val pending = allBookings.filter { it.status == BookingStatus.PENDING }
-        val confirmed = allBookings.filter { it.status == BookingStatus.CONFIRMED }
+    private fun refreshAllFromFirebase() {
+        val user = FirebaseRepository.currentUser ?: return
 
-        binding.tabLayout.getTabAt(0)?.text = "Requests (${pending.size})"
+        FirebaseRepository.readProviderById(user.userId) { result ->
+            result.onSuccess {
+                providerProfile = it
+                binding.tvProviderSubtitle.text = it.businessName
+                renderScheduleTab()
+            }
+        }
 
-        requestAdapter.submitList(pending)
-        binding.tvEmptyPending.visibility = if (pending.isEmpty()) View.VISIBLE else View.GONE
+        FirebaseRepository.readAvailability(user.userId) { result ->
+            availabilityList = result.getOrDefault(emptyList())
+            renderScheduleTab()
+        }
 
-        confirmedAdapter.submitList(confirmed)
-        binding.tvEmptyConfirmed.visibility = if (confirmed.isEmpty()) View.VISIBLE else View.GONE
+        FirebaseRepository.readProviderBookings(user.userId) { result ->
+            result.onSuccess { bookings ->
+                allBookings = bookings
+                val pending = bookings.filter { it.status == BookingStatus.PENDING }
+                val confirmed = bookings.filter { it.status == BookingStatus.CONFIRMED }
 
-        loadScheduleTab()
+                binding.tabLayout.getTabAt(0)?.text = "Requests (${pending.size})"
+
+                requestAdapter.submitList(pending)
+                binding.tvEmptyPending.visibility = if (pending.isEmpty()) View.VISIBLE else View.GONE
+
+                confirmedAdapter.submitList(confirmed)
+                binding.tvEmptyConfirmed.visibility = if (confirmed.isEmpty()) View.VISIBLE else View.GONE
+
+                renderScheduleTab()
+            }.onFailure { err ->
+                Toast.makeText(this, "Failed to load bookings: ${err.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
-    private fun loadScheduleTab() {
-        val user = SampleData.currentUser ?: return
-        val profile = SampleData.getProviderById(user.userId) ?: return
+    private fun renderScheduleTab() {
         binding.tvScheduleDate.text = DateTimeUtils.formatDisplayDate(selectedScheduleDate)
-
-        val availability = SampleData.getAvailabilityForDate(user.userId, selectedScheduleDate)
-        val isBlocked = profile.blockedDates.contains(selectedScheduleDate)
+        val dayKey = DateTimeUtils.dayOfWeekKey(selectedScheduleDate)
+        val availability = availabilityList.firstOrNull { it.dayOfWeek == dayKey }
+        val isBlocked = providerProfile?.blockedDates?.contains(selectedScheduleDate) == true
 
         binding.tvScheduleHours.text = when {
             isBlocked -> "Blocked date (no bookings accepted)"
@@ -141,7 +161,7 @@ class ProviderDashboardActivity : AppCompatActivity() {
                 )
             )
         } else {
-            val dayBookings = SampleData.getBookingsForProvider(user.userId)
+            val dayBookings = allBookings
                 .filter { it.bookingDate == selectedScheduleDate && it.status.occupiesSchedule }
                 .sortedBy { DateTimeUtils.parseTimeToMinutes(it.startTime) }
 
@@ -159,7 +179,7 @@ class ProviderDashboardActivity : AppCompatActivity() {
                     items.add(
                         ScheduleTimelineItem(
                             timeLabel = "${DateTimeUtils.formatTime24ToDisplay(b.startTime)}\n- ${DateTimeUtils.formatTime24ToDisplay(b.endTime)}",
-                            title = "${b.serviceName} — ${b.customerName}",
+                            title = "${b.serviceName} \u2014 ${b.customerName}",
                             subtitle = "${b.status} \u2022 ${b.address}",
                             type = if (b.status == BookingStatus.CONFIRMED) {
                                 ScheduleTimelineItem.Type.CONFIRMED_BOOKING
@@ -169,7 +189,6 @@ class ProviderDashboardActivity : AppCompatActivity() {
                             booking = b
                         )
                     )
-                    // Visualize the 30-min travel buffer block after each confirmed booking (BR-01)
                     if (b.status == BookingStatus.CONFIRMED) {
                         val endMin = DateTimeUtils.parseTimeToMinutes(b.endTime)
                         val bufEndMin = endMin + ConflictChecker.TRAVEL_BUFFER_MINUTES
@@ -185,40 +204,40 @@ class ProviderDashboardActivity : AppCompatActivity() {
                 }
             }
         }
-
         timelineAdapter.submitList(items)
     }
 
     private fun handleAccept(booking: Booking) {
-        val user = SampleData.currentUser ?: return
+        val user = FirebaseRepository.currentUser ?: return
         binding.tvAcceptConflictBanner.visibility = View.GONE
 
-        val result = SampleData.updateBookingStatus(user, booking.bookingId, BookingStatus.CONFIRMED)
-        result.onSuccess {
-            Toast.makeText(this, "Accepted ${booking.customerName}'s booking!", Toast.LENGTH_SHORT).show()
-            refreshAll()
-        }.onFailure { err ->
-            binding.tvAcceptConflictBanner.text = err.message ?: "Schedule conflict detected!"
-            binding.tvAcceptConflictBanner.visibility = View.VISIBLE
-            Toast.makeText(this, "Conflict detected — cannot accept.", Toast.LENGTH_SHORT).show()
+        FirebaseRepository.updateBookingStatus(user, booking, BookingStatus.CONFIRMED) { result ->
+            result.onSuccess {
+                Toast.makeText(this, "Accepted ${booking.customerName}'s booking!", Toast.LENGTH_SHORT).show()
+                refreshAllFromFirebase()
+            }.onFailure { err ->
+                binding.tvAcceptConflictBanner.text = err.message ?: "Schedule conflict detected!"
+                binding.tvAcceptConflictBanner.visibility = View.VISIBLE
+                Toast.makeText(this, "Conflict detected \u2014 cannot accept.", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
     private fun confirmDecline(booking: Booking) {
-        val user = SampleData.currentUser ?: return
+        val user = FirebaseRepository.currentUser ?: return
         AlertDialog.Builder(this)
             .setTitle("Decline Request")
             .setMessage("Decline ${booking.customerName}'s request for ${booking.serviceName}?")
             .setPositiveButton("Decline") { _, _ ->
-                SampleData.updateBookingStatus(user, booking.bookingId, BookingStatus.DECLINED)
-                    .onSuccess {
+                FirebaseRepository.updateBookingStatus(user, booking, BookingStatus.DECLINED) { result ->
+                    result.onSuccess {
                         Toast.makeText(this, "Request declined. Slot released.", Toast.LENGTH_SHORT).show()
                         binding.tvAcceptConflictBanner.visibility = View.GONE
-                        refreshAll()
-                    }
-                    .onFailure { err ->
+                        refreshAllFromFirebase()
+                    }.onFailure { err ->
                         Toast.makeText(this, err.message ?: "Unable to decline.", Toast.LENGTH_SHORT).show()
                     }
+                }
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -231,7 +250,7 @@ class ProviderDashboardActivity : AppCompatActivity() {
             .build()
         picker.addOnPositiveButtonClickListener { millis ->
             selectedScheduleDate = DateTimeUtils.millisToIsoDate(millis)
-            loadScheduleTab()
+            renderScheduleTab()
         }
         picker.show(supportFragmentManager, "SCHEDULE_DATE_PICKER")
     }

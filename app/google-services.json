@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "365231429132",
+    "project_id": "homeease-b359f",
+    "storage_bucket": "homeease-b359f.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:365231429132:android:ba8fa6becb2d08dc4d4029",
+        "android_client_info": {
+          "package_name": "com.company.HomeEase"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBEMEkoze1HdHVOjobCpaVUImgoftMOgMw"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:365231429132:android:cb5169518ecf58e84d4029",
+        "android_client_info": {
+          "package_name": "com.example.homeease"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBEMEkoze1HdHVOjobCpaVUImgoftMOgMw"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -8,8 +8,9 @@ import androidx.core.widget.doAfterTextChanged
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.example.homeease.R
 import com.example.homeease.adapter.ProviderAdapter
-import com.example.homeease.data.SampleData
+import com.example.homeease.data.FirebaseRepository
 import com.example.homeease.databinding.ActivityProviderListBinding
+import com.example.homeease.model.ProviderProfile
 import com.example.homeease.ui.auth.LoginActivity
 import com.example.homeease.ui.shared.ProfileActivity
 import com.example.homeease.util.IntentExtras
@@ -20,9 +21,13 @@ class ProviderListActivity : AppCompatActivity() {
     private lateinit var adapter: ProviderAdapter
     private var selectedCategory = "All"
 
+    private var allProviders: List<ProviderProfile> = emptyList()
+    private var startingPrices: MutableMap<String, Double> = mutableMapOf()
+    private var serviceNamesByProvider: MutableMap<String, List<String>> = mutableMapOf()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val user = SampleData.currentUser
+        val user = FirebaseRepository.currentUser
         if (user == null) {
             startActivity(Intent(this, LoginActivity::class.java))
             finish()
@@ -60,33 +65,72 @@ class ProviderListActivity : AppCompatActivity() {
         }
 
         setupBottomNav()
-        applyFilter()
+        loadProvidersFromFirebase()
     }
 
     override fun onResume() {
         super.onResume()
         if (::binding.isInitialized) {
             binding.bottomNav.selectedItemId = R.id.nav_home
-            applyFilter()
+            loadProvidersFromFirebase()
+        }
+    }
+
+    private fun loadProvidersFromFirebase() {
+        binding.tvEmptyProviders.text = "Loading providers from Firestore..."
+        binding.tvEmptyProviders.visibility = View.VISIBLE
+
+        FirebaseRepository.readActiveProviders { result ->
+            result.onSuccess { list ->
+                allProviders = list
+                startingPrices.clear()
+                serviceNamesByProvider.clear()
+                applyFilter()
+
+                // Fetch each provider's services for accurate starting price & search matching
+                for (provider in list) {
+                    FirebaseRepository.readServices(provider.providerId, activeOnly = true) { svcResult ->
+                        svcResult.onSuccess { services ->
+                            val minPrice = services.minOfOrNull { it.price } ?: 0.0
+                            startingPrices[provider.providerId] = minPrice
+                            serviceNamesByProvider[provider.providerId] = services.map { it.name }
+                            applyFilter()
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                allProviders = emptyList()
+                applyFilter()
+                binding.tvEmptyProviders.text = "Failed to load providers:\n${err.message}"
+                binding.tvEmptyProviders.visibility = View.VISIBLE
+            }
         }
     }
 
     private fun applyFilter() {
         val query = binding.etSearch.text?.toString().orEmpty().trim()
-        val filtered = SampleData.getActiveProviders().filter { provider ->
+        val filtered = allProviders.filter { provider ->
             val matchesCategory = selectedCategory == "All" ||
                 provider.category.contains(selectedCategory, ignoreCase = true)
+            val svcNames = serviceNamesByProvider[provider.providerId].orEmpty()
             val matchesQuery = query.isEmpty() ||
                 provider.businessName.contains(query, ignoreCase = true) ||
                 provider.category.contains(query, ignoreCase = true) ||
                 provider.serviceArea.contains(query, ignoreCase = true) ||
-                SampleData.getServicesForProvider(provider.providerId).any {
-                    it.name.contains(query, ignoreCase = true)
-                }
+                svcNames.any { it.contains(query, ignoreCase = true) }
             matchesCategory && matchesQuery
         }
-        adapter.submitList(filtered)
-        binding.tvEmptyProviders.visibility = if (filtered.isEmpty()) View.VISIBLE else View.GONE
+        adapter.submitList(filtered, startingPrices.toMap())
+        if (filtered.isEmpty()) {
+            binding.tvEmptyProviders.text = if (allProviders.isEmpty()) {
+                "No providers registered in Firestore yet.\nLog out and create a Service Provider account to add one!"
+            } else {
+                "No providers match your search."
+            }
+            binding.tvEmptyProviders.visibility = View.VISIBLE
+        } else {
+            binding.tvEmptyProviders.visibility = View.GONE
+        }
     }
 
     private fun setupBottomNav() {

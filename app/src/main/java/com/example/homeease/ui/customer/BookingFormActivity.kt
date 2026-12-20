@@ -1,11 +1,12 @@
 package com.example.homeease.ui.customer
 
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import com.example.homeease.data.SampleData
+import com.example.homeease.data.FirebaseRepository
 import com.example.homeease.databinding.ActivityBookingFormBinding
 import com.example.homeease.model.ProviderProfile
 import com.example.homeease.model.Service
@@ -27,26 +28,22 @@ class BookingFormActivity : AppCompatActivity() {
         binding = ActivityBookingFormBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        val user = SampleData.currentUser
-        val providerId = intent.getStringExtra(IntentExtras.EXTRA_PROVIDER_ID)
-        val serviceId = intent.getStringExtra(IntentExtras.EXTRA_SERVICE_ID)
+        val user = FirebaseRepository.currentUser
+        val passedProvider = readParcelable<ProviderProfile>(IntentExtras.EXTRA_PROVIDER_PROFILE)
+        val passedService = readParcelable<Service>(IntentExtras.EXTRA_SELECTED_SERVICE)
         bookingDate = intent.getStringExtra(IntentExtras.EXTRA_BOOKING_DATE).orEmpty()
         startTime = intent.getStringExtra(IntentExtras.EXTRA_START_TIME).orEmpty()
         endTime = intent.getStringExtra(IntentExtras.EXTRA_END_TIME).orEmpty()
 
-        val foundProvider = providerId?.let { SampleData.getProviderById(it) }
-        val foundService = serviceId?.let { SampleData.getServiceById(it) }
-
-        if (user == null || foundProvider == null || foundService == null || bookingDate.isEmpty() || startTime.isEmpty()) {
+        if (user == null || passedProvider == null || passedService == null || bookingDate.isEmpty() || startTime.isEmpty()) {
             Toast.makeText(this, "Missing booking details.", Toast.LENGTH_SHORT).show()
             finish()
             return
         }
 
-        provider = foundProvider
-        service = foundService
+        provider = passedProvider
+        service = passedService
 
-        // Bind summary card matching Wireframe 3
         val hrLabel = if (service.durationHours == 1) "1 hr" else "${service.durationHours} hrs"
         binding.tvSummaryService.text = "${service.name} ($hrLabel)"
         binding.tvSummaryProvider.text = provider.businessName
@@ -54,7 +51,6 @@ class BookingFormActivity : AppCompatActivity() {
         binding.tvSummaryTime.text = DateTimeUtils.formatTimeRange(startTime, endTime)
         binding.tvSummaryPrice.text = "${DateTimeUtils.formatPeso(service.price)} (cash)"
 
-        // Pre-fill customer's mobile number for convenience
         binding.etContact.setText(user.mobileNumber)
 
         binding.btnBack.setOnClickListener { finish() }
@@ -62,8 +58,13 @@ class BookingFormActivity : AppCompatActivity() {
         binding.btnConfirmBooking.setOnClickListener { submitBooking() }
     }
 
+    private fun setLoading(loading: Boolean) {
+        binding.btnConfirmBooking.isEnabled = !loading
+        binding.btnConfirmBooking.text = if (loading) "Saving to Firebase..." else "Confirm Booking"
+    }
+
     private fun submitBooking() {
-        val user = SampleData.currentUser ?: return
+        val user = FirebaseRepository.currentUser ?: return
         binding.tilAddress.error = null
         binding.tilContact.error = null
         binding.layoutConflictAlert.visibility = View.GONE
@@ -79,34 +80,50 @@ class BookingFormActivity : AppCompatActivity() {
         binding.tilContact.error = contactErr
         if (addressErr != null || contactErr != null) return
 
-        val result = SampleData.createBooking(
-            customer = user,
-            provider = provider,
-            service = service,
-            bookingDate = bookingDate,
-            startTime = startTime,
-            address = address,
-            contactNumber = ValidationUtils.normalizeMobile(contact),
-            notes = notes
-        )
+        setLoading(true)
+        FirebaseRepository.readAvailability(provider.providerId) { availResult ->
+            val dayKey = DateTimeUtils.dayOfWeekKey(bookingDate)
+            val availability = availResult.getOrDefault(emptyList()).firstOrNull { it.dayOfWeek == dayKey }
 
-        result.onSuccess { booking ->
-            Toast.makeText(
-                this,
-                "Booking #${booking.bookingId} submitted as PENDING!",
-                Toast.LENGTH_LONG
-            ).show()
-            val intent = Intent(this, MyBookingsActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            FirebaseRepository.createBooking(
+                customer = user,
+                provider = provider,
+                service = service,
+                availability = availability,
+                bookingDate = bookingDate,
+                startTime = startTime,
+                address = address,
+                contactNumber = ValidationUtils.normalizeMobile(contact),
+                notes = notes
+            ) { result ->
+                setLoading(false)
+                result.onSuccess { booking ->
+                    Toast.makeText(
+                        this,
+                        "Booking #${booking.bookingId} saved to Firestore as PENDING!",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    val intent = Intent(this, MyBookingsActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    }
+                    startActivity(intent)
+                    finish()
+                }.onFailure { err ->
+                    val message = err.message ?: "This slot is no longer available. Please choose another time."
+                    binding.tvConflictDetail.text = message
+                    binding.layoutConflictAlert.visibility = View.VISIBLE
+                    setResult(RESULT_OK, Intent().putExtra(IntentExtras.EXTRA_CONFLICT_MESSAGE, message))
+                }
             }
-            startActivity(intent)
-            finish()
-        }.onFailure { err ->
-            // Show red conflict alert box matching Wireframe 3
-            val message = err.message ?: "This slot is no longer available. Please choose another time."
-            binding.tvConflictDetail.text = message
-            binding.layoutConflictAlert.visibility = View.VISIBLE
-            setResult(RESULT_OK, Intent().putExtra(IntentExtras.EXTRA_CONFLICT_MESSAGE, message))
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private inline fun <reified T : android.os.Parcelable> readParcelable(key: String): T? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(key, T::class.java)
+        } else {
+            intent.getParcelableExtra(key)
         }
     }
 }

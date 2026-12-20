@@ -7,7 +7,7 @@ import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import com.example.homeease.data.SampleData
+import com.example.homeease.data.FirebaseRepository
 import com.example.homeease.databinding.ActivityBookingDetailsBinding
 import com.example.homeease.model.Booking
 import com.example.homeease.model.BookingStatus
@@ -36,17 +36,22 @@ class BookingDetailsActivity : AppCompatActivity() {
             return
         }
 
-        renderBooking()
+        loadBookingFromFirebase()
     }
 
-    private fun renderBooking() {
-        val user = SampleData.currentUser ?: return
-        val booking = SampleData.getBookingById(bookingId)
-        if (booking == null) {
-            Toast.makeText(this, "Booking no longer exists.", Toast.LENGTH_SHORT).show()
-            finish()
-            return
+    private fun loadBookingFromFirebase() {
+        FirebaseRepository.readBookingById(bookingId) { result ->
+            result.onSuccess { booking ->
+                renderBooking(booking)
+            }.onFailure { err ->
+                Toast.makeText(this, err.message ?: "Booking not found.", Toast.LENGTH_SHORT).show()
+                finish()
+            }
         }
+    }
+
+    private fun renderBooking(booking: Booking) {
+        val user = FirebaseRepository.currentUser ?: return
 
         with(binding) {
             tvBookingId.text = "Booking #${booking.bookingId}"
@@ -67,13 +72,11 @@ class BookingDetailsActivity : AppCompatActivity() {
                 layoutCancelReason.visibility = View.GONE
             }
 
-            // Hide all action sections initially
             layoutProviderPendingActions.visibility = View.GONE
             layoutProviderConfirmedActions.visibility = View.GONE
             btnCustomerCancel.visibility = View.GONE
             tvRuleHint.visibility = View.GONE
 
-            // Role- and status-specific actions (BR-05, BR-06, BR-08)
             if (user.role == UserRole.PROVIDER && booking.providerId == user.userId) {
                 when (booking.status) {
                     BookingStatus.PENDING -> {
@@ -113,20 +116,21 @@ class BookingDetailsActivity : AppCompatActivity() {
 
     private fun showFinalStateHint(status: BookingStatus) {
         binding.tvRuleHint.visibility = View.VISIBLE
-        binding.tvRuleHint.text = "This booking is $status (final state, no further changes allowed — BR-05)."
+        binding.tvRuleHint.text = "This booking is $status (final state, no further changes allowed \u2014 BR-05)."
     }
 
     private fun performStatusUpdate(booking: Booking, newStatus: BookingStatus, reason: String = "") {
-        val user = SampleData.currentUser ?: return
+        val user = FirebaseRepository.currentUser ?: return
         binding.tvActionMessage.visibility = View.GONE
 
-        val result = SampleData.updateBookingStatus(user, booking.bookingId, newStatus, reason)
-        result.onSuccess {
-            Toast.makeText(this, "Booking updated to $newStatus.", Toast.LENGTH_SHORT).show()
-            renderBooking()
-        }.onFailure { err ->
-            binding.tvActionMessage.text = err.message ?: "Action not allowed."
-            binding.tvActionMessage.visibility = View.VISIBLE
+        FirebaseRepository.updateBookingStatus(user, booking, newStatus, reason) { result ->
+            result.onSuccess { updated ->
+                Toast.makeText(this, "Booking updated to $newStatus in Firestore.", Toast.LENGTH_SHORT).show()
+                renderBooking(updated)
+            }.onFailure { err ->
+                binding.tvActionMessage.text = err.message ?: "Action not allowed."
+                binding.tvActionMessage.visibility = View.VISIBLE
+            }
         }
     }
 

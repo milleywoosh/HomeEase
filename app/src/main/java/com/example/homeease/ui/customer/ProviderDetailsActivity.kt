@@ -8,10 +8,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
-import com.example.homeease.data.SampleData
 import com.example.homeease.adapter.ServiceChoiceAdapter
 import com.example.homeease.adapter.TimeSlotAdapter
+import com.example.homeease.data.FirebaseRepository
 import com.example.homeease.databinding.ActivityProviderDetailsBinding
+import com.example.homeease.model.Availability
+import com.example.homeease.model.BusySlot
 import com.example.homeease.model.ProviderProfile
 import com.example.homeease.model.Service
 import com.example.homeease.util.ConflictChecker
@@ -25,12 +27,15 @@ import com.google.android.material.datepicker.MaterialDatePicker
 class ProviderDetailsActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityProviderDetailsBinding
-    private lateinit var provider: ProviderProfile
-    private lateinit var services: List<Service>
+    private lateinit var providerId: String
+    private var provider: ProviderProfile? = null
+    private var services: List<Service> = emptyList()
+    private var availabilityList: List<Availability> = emptyList()
+    private var busySlots: List<BusySlot> = emptyList()
     private lateinit var slotAdapter: TimeSlotAdapter
 
     private var selectedService: Service? = null
-    private var selectedDate: String = DateTimeUtils.dateOffsetFromToday(1) // default tomorrow (matches Wireframe 2)
+    private var selectedDate: String = DateTimeUtils.dateOffsetFromToday(1)
     private var selectedStartTime: String? = null
 
     private val bookingFormLauncher = registerForActivityResult(
@@ -42,7 +47,7 @@ class ProviderDetailsActivity : AppCompatActivity() {
                 binding.layoutConflictBanner.visibility = View.VISIBLE
                 binding.tvConflictBannerText.text = conflictMsg
                 selectedStartTime = null
-                refreshSlots()
+                loadBusySlotsAndRender()
             }
         }
     }
@@ -52,43 +57,17 @@ class ProviderDetailsActivity : AppCompatActivity() {
         binding = ActivityProviderDetailsBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        val providerId = intent.getStringExtra(IntentExtras.EXTRA_PROVIDER_ID)
-        val loadedProvider = providerId?.let { SampleData.getProviderById(it) }
-        if (loadedProvider == null) {
+        providerId = intent.getStringExtra(IntentExtras.EXTRA_PROVIDER_ID).orEmpty()
+        if (providerId.isEmpty()) {
             Toast.makeText(this, "Provider not found.", Toast.LENGTH_SHORT).show()
             finish()
             return
         }
-        provider = loadedProvider
 
         binding.btnBack.setOnClickListener { finish() }
-
-        // Bind header
-        binding.tvProviderName.text = provider.businessName
-        binding.tvProviderMeta.text = "${provider.category}  |  ${provider.serviceArea}"
-        binding.tvWorkingHours.text = "Hours: ${SampleData.getWorkingHoursSummary(provider.providerId)}"
-        binding.tvProviderDescription.text = provider.description
-        StatusUiHelper.applyCategoryIcon(binding.ivProviderIcon, provider.category)
-
-        // Setup services list
-        services = SampleData.getServicesForProvider(provider.providerId, activeOnly = true)
-        selectedService = services.firstOrNull()
-        binding.rvServices.layoutManager = LinearLayoutManager(this)
-        binding.rvServices.adapter = ServiceChoiceAdapter(
-            items = services,
-            selectedServiceId = selectedService?.serviceId
-        ) { service ->
-            selectedService = service
-            selectedStartTime = null
-            binding.layoutConflictBanner.visibility = View.GONE
-            refreshSlots()
-        }
-
-        // Setup date picker
         binding.tvSelectedDate.text = DateTimeUtils.formatDisplayDate(selectedDate)
         binding.cardDatePicker.setOnClickListener { openDatePicker() }
 
-        // Setup time slot grid (3 columns matching Wireframe 2)
         slotAdapter = TimeSlotAdapter(emptyList(), null) { slot ->
             if (slot.isSelectable) {
                 selectedStartTime = slot.startTime
@@ -100,18 +79,84 @@ class ProviderDetailsActivity : AppCompatActivity() {
         }
         binding.rvTimeSlots.layoutManager = GridLayoutManager(this, 3)
         binding.rvTimeSlots.adapter = slotAdapter
+        binding.rvServices.layoutManager = LinearLayoutManager(this)
 
         binding.btnContinue.setOnClickListener { continueToBookingForm() }
 
-        refreshSlots()
+        loadProviderDataFromFirebase()
     }
 
     override fun onResume() {
         super.onResume()
-        if (::provider.isInitialized) {
-            // Re-fetch latest provider state (in case blocked dates or hours changed)
-            SampleData.getProviderById(provider.providerId)?.let { provider = it }
-            refreshSlots()
+        if (::providerId.isInitialized && provider != null) {
+            loadBusySlotsAndRender()
+        }
+    }
+
+    private fun loadProviderDataFromFirebase() {
+        binding.tvNoSlotsMessage.text = "Loading provider schedule from Firestore..."
+        binding.tvNoSlotsMessage.visibility = View.VISIBLE
+
+        FirebaseRepository.readProviderById(providerId) { provResult ->
+            provResult.onSuccess { loaded ->
+                provider = loaded
+                bindHeader(loaded)
+
+                FirebaseRepository.readServices(providerId, activeOnly = true) { svcResult ->
+                    services = svcResult.getOrDefault(emptyList())
+                    selectedService = services.firstOrNull()
+                    binding.rvServices.adapter = ServiceChoiceAdapter(
+                        items = services,
+                        selectedServiceId = selectedService?.serviceId
+                    ) { service ->
+                        selectedService = service
+                        selectedStartTime = null
+                        binding.layoutConflictBanner.visibility = View.GONE
+                        renderSlots()
+                    }
+
+                    FirebaseRepository.readAvailability(providerId) { availResult ->
+                        availabilityList = availResult.getOrDefault(emptyList())
+                        bindWorkingHoursSummary()
+                        loadBusySlotsAndRender()
+                    }
+                }
+            }.onFailure { err ->
+                Toast.makeText(this, err.message ?: "Failed to load provider.", Toast.LENGTH_SHORT).show()
+                finish()
+            }
+        }
+    }
+
+    private fun bindHeader(p: ProviderProfile) {
+        binding.tvProviderName.text = p.businessName
+        binding.tvProviderMeta.text = "${p.category}  |  ${p.serviceArea}"
+        binding.tvProviderDescription.text = p.description
+        StatusUiHelper.applyCategoryIcon(binding.ivProviderIcon, p.category)
+    }
+
+    private fun bindWorkingHoursSummary() {
+        val openDays = availabilityList.filter { it.isWorkingDay }
+        binding.tvWorkingHours.text = if (openDays.isEmpty()) {
+            "Hours: Currently closed"
+        } else {
+            val first = openDays.first()
+            val sameHours = openDays.all { it.startTime == first.startTime && it.endTime == first.endTime }
+            val range = DateTimeUtils.formatTimeRange(first.startTime, first.endTime)
+            if (sameHours && openDays.size == 7) {
+                "Hours: $range daily"
+            } else if (sameHours && openDays.size == 6 && openDays.none { it.dayOfWeek == "SUN" }) {
+                "Hours: Mon-Sat, $range"
+            } else {
+                "Hours: ${openDays.size} days/week \u2022 $range"
+            }
+        }
+    }
+
+    private fun loadBusySlotsAndRender() {
+        FirebaseRepository.readBusySlots(providerId, selectedDate) { result ->
+            busySlots = result.getOrDefault(emptyList())
+            renderSlots()
         }
     }
 
@@ -136,12 +181,13 @@ class ProviderDetailsActivity : AppCompatActivity() {
             binding.tvSelectedDate.text = DateTimeUtils.formatDisplayDate(selectedDate)
             selectedStartTime = null
             binding.layoutConflictBanner.visibility = View.GONE
-            refreshSlots()
+            loadBusySlotsAndRender()
         }
         picker.show(supportFragmentManager, "DATE_PICKER")
     }
 
-    private fun refreshSlots() {
+    private fun renderSlots() {
+        val p = provider ?: return
         val service = selectedService
         if (service == null) {
             slotAdapter.submitList(emptyList(), null)
@@ -151,18 +197,17 @@ class ProviderDetailsActivity : AppCompatActivity() {
             return
         }
 
-        val availability = SampleData.getAvailabilityForDate(provider.providerId, selectedDate)
-        val busySlots = SampleData.getBusySlots(provider.providerId, selectedDate)
+        val dayKey = DateTimeUtils.dayOfWeekKey(selectedDate)
+        val availability = availabilityList.firstOrNull { it.dayOfWeek == dayKey }
 
         val slots = ConflictChecker.computeAvailableSlots(
-            provider = provider,
+            provider = p,
             availability = availability,
             bookingDate = selectedDate,
             durationHours = service.durationHours,
             busySlots = busySlots
         )
 
-        // Clear selected slot if it is no longer selectable
         if (selectedStartTime != null && slots.none { it.startTime == selectedStartTime && it.isSelectable }) {
             selectedStartTime = null
         }
@@ -171,10 +216,10 @@ class ProviderDetailsActivity : AppCompatActivity() {
 
         if (slots.isEmpty()) {
             val reason = when {
-                provider.blockedDates.contains(selectedDate) ->
+                p.blockedDates.contains(selectedDate) ->
                     "Provider is unavailable on ${DateTimeUtils.formatDisplayDate(selectedDate)} (blocked date)."
                 availability == null || !availability.isWorkingDay ->
-                    "Provider is closed on ${DateTimeUtils.dayDisplayNames[DateTimeUtils.dayOfWeekKey(selectedDate)] ?: "this day"}."
+                    "Provider is closed on ${DateTimeUtils.dayDisplayNames[dayKey] ?: "this day"}."
                 else ->
                     "No slots available for this service duration on ${DateTimeUtils.formatDisplayDate(selectedDate)}."
             }
@@ -204,13 +249,15 @@ class ProviderDetailsActivity : AppCompatActivity() {
     }
 
     private fun continueToBookingForm() {
+        val p = provider ?: return
         val service = selectedService ?: return
         val start = selectedStartTime ?: return
         val endMin = DateTimeUtils.parseTimeToMinutes(start) + service.durationHours * 60
         val end = DateTimeUtils.formatMinutesToTime24(endMin)
 
         val intent = Intent(this, BookingFormActivity::class.java).apply {
-            putExtra(IntentExtras.EXTRA_PROVIDER_ID, provider.providerId)
+            putExtra(IntentExtras.EXTRA_PROVIDER_ID, p.providerId)
+            putExtra(IntentExtras.EXTRA_PROVIDER_PROFILE, p)
             putExtra(IntentExtras.EXTRA_SERVICE_ID, service.serviceId)
             putExtra(IntentExtras.EXTRA_SELECTED_SERVICE, service)
             putExtra(IntentExtras.EXTRA_BOOKING_DATE, selectedDate)

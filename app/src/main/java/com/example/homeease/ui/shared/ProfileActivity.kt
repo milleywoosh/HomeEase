@@ -4,7 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.appcompat.app.AppCompatActivity
 import com.example.homeease.R
-import com.example.homeease.data.SampleData
+import com.example.homeease.data.FirebaseRepository
 import com.example.homeease.databinding.ActivityProfileBinding
 import com.example.homeease.model.BookingStatus
 import com.example.homeease.model.UserRole
@@ -20,7 +20,7 @@ class ProfileActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val user = SampleData.currentUser
+        val user = FirebaseRepository.currentUser
         if (user == null) {
             goToLogin()
             return
@@ -41,24 +41,34 @@ class ProfileActivity : AppCompatActivity() {
         binding.tvUserRole.text = if (user.role == UserRole.CUSTOMER) "CUSTOMER" else "SERVICE PROVIDER"
         binding.tvUserEmail.text = user.email
         binding.tvUserMobile.text = user.mobileNumber
+        binding.tvSummaryValue.text = "Loading from Firestore..."
 
         if (user.role == UserRole.CUSTOMER) {
-            val myBookings = SampleData.getBookingsForCustomer(user.userId)
-            val upcoming = myBookings.count { it.status.occupiesSchedule }
-            val completed = myBookings.count { it.status == BookingStatus.COMPLETED }
-            binding.tvSummaryValue.text = "$upcoming upcoming • $completed completed"
             setupCustomerBottomNav()
+            FirebaseRepository.readCustomerBookings(user.userId) { result ->
+                result.onSuccess { myBookings ->
+                    val upcoming = myBookings.count { it.status.occupiesSchedule }
+                    val completed = myBookings.count { it.status == BookingStatus.COMPLETED }
+                    binding.tvSummaryValue.text = "$upcoming upcoming \u2022 $completed completed"
+                }.onFailure {
+                    binding.tvSummaryValue.text = "Unable to load summary"
+                }
+            }
         } else {
-            val provBookings = SampleData.getBookingsForProvider(user.userId)
-            val pending = provBookings.count { it.status == BookingStatus.PENDING }
-            val confirmed = provBookings.count { it.status == BookingStatus.CONFIRMED }
-            val svcCount = SampleData.getServicesForProvider(user.userId, activeOnly = true).size
-            binding.tvSummaryValue.text = "$pending pending • $confirmed confirmed • $svcCount active services"
             setupProviderBottomNav()
+            FirebaseRepository.readProviderBookings(user.userId) { bookingResult ->
+                val list = bookingResult.getOrDefault(emptyList())
+                val pending = list.count { it.status == BookingStatus.PENDING }
+                val confirmed = list.count { it.status == BookingStatus.CONFIRMED }
+                FirebaseRepository.readServices(user.userId, activeOnly = true) { svcResult ->
+                    val svcCount = svcResult.getOrDefault(emptyList()).size
+                    binding.tvSummaryValue.text = "$pending pending \u2022 $confirmed confirmed \u2022 $svcCount active services"
+                }
+            }
         }
 
         binding.btnLogout.setOnClickListener {
-            SampleData.logout()
+            FirebaseRepository.logout()
             goToLogin()
         }
     }

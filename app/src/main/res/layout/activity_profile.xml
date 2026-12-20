@@ -189,8 +189,8 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Phase 1 Local Prototype"
-                        android:textColor="@color/text_primary"
+                        android:text="Phase 2 — Firebase Connected"
+                        android:textColor="@color/primary"
                         android:textSize="14sp"
                         android:textStyle="bold" />
 
@@ -198,7 +198,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
-                        android:text="Data is stored in memory using SampleData and validated with ConflictChecker (30-min travel buffer). Firebase Auth &amp; Cloud Firestore will be connected in Phase 2."
+                        android:text="Authenticated via Firebase Auth and synced with Cloud Firestore (project: homeease-b359f). Bookings use ConflictChecker with the 30-min travel buffer."
                         android:textColor="@color/text_secondary"
                         android:textSize="12sp" />
                 </LinearLayout>

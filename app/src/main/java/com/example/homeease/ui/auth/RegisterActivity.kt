@@ -6,7 +6,7 @@ import android.view.View
 import android.widget.ArrayAdapter
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import com.example.homeease.data.SampleData
+import com.example.homeease.data.FirebaseRepository
 import com.example.homeease.databinding.ActivityRegisterBinding
 import com.example.homeease.model.UserRole
 import com.example.homeease.ui.customer.ProviderListActivity
@@ -44,6 +44,11 @@ class RegisterActivity : AppCompatActivity() {
         }
 
         binding.btnRegister.setOnClickListener { attemptRegister() }
+    }
+
+    private fun setLoading(loading: Boolean) {
+        binding.btnRegister.isEnabled = !loading
+        binding.btnRegister.text = if (loading) "Creating account..." else "Create Account"
     }
 
     private fun attemptRegister() {
@@ -90,7 +95,8 @@ class RegisterActivity : AppCompatActivity() {
 
         if (hasError) return
 
-        val result = SampleData.register(
+        setLoading(true)
+        FirebaseRepository.registerUser(
             fullName = fullName,
             email = email,
             mobileNumber = ValidationUtils.normalizeMobile(mobile),
@@ -99,21 +105,26 @@ class RegisterActivity : AppCompatActivity() {
             businessName = businessName,
             category = category,
             serviceArea = serviceArea
-        )
-
-        result.onSuccess { user ->
-            Toast.makeText(this, "Account created! Welcome, ${user.fullName}.", Toast.LENGTH_SHORT).show()
-            val destination = if (user.role == UserRole.CUSTOMER) {
-                Intent(this, ProviderListActivity::class.java)
-            } else {
-                Intent(this, ProviderDashboardActivity::class.java)
+        ) { result ->
+            setLoading(false)
+            result.onSuccess { user ->
+                Toast.makeText(
+                    this,
+                    "Saved to Firebase! Welcome, ${user.fullName}.",
+                    Toast.LENGTH_SHORT
+                ).show()
+                val destination = if (user.role == UserRole.CUSTOMER) {
+                    Intent(this, ProviderListActivity::class.java)
+                } else {
+                    Intent(this, ProviderDashboardActivity::class.java)
+                }
+                destination.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+                startActivity(destination)
+                finish()
+            }.onFailure { err ->
+                binding.tvRegisterError.text = err.message ?: "Unable to register."
+                binding.tvRegisterError.visibility = View.VISIBLE
             }
-            destination.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
-            startActivity(destination)
-            finish()
-        }.onFailure { err ->
-            binding.tvRegisterError.text = err.message ?: "Unable to register."
-            binding.tvRegisterError.visibility = View.VISIBLE
         }
     }
 }

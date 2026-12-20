@@ -1,0 +1,313 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — HomeEase (Case Study 33)
+// ===============================================================
+//
+// Collection: users
+// Document ID: {uid} (Firebase Auth UID)
+// Fields (PII - owner read/write ONLY):
+//   - userId: string (required, immutable, == uid)
+//   - fullName: string (required, 1..100 chars)
+//   - email: string (required, valid email, <= 150 chars)
+//   - mobileNumber: string (required, matches ^09[0-9]{9}$)
+//   - role: string (required, immutable, in ['CUSTOMER', 'PROVIDER'])
+//   - createdAt: number (required, immutable, > 0)
+//
+// Collection: providers
+// Document ID: {providerId} (Firebase Auth UID of PROVIDER)
+// Fields (no PII):
+//   - providerId: string (required, immutable, == providerId)
+//   - businessName: string (required, 1..120 chars)
+//   - category: string (required, 1..60 chars)
+//   - description: string (required, 0..500 chars)
+//   - serviceArea: string (required, 1..150 chars)
+//   - blockedDates: list<string> (required, <= 120 items)
+//   - isActive: bool (required)
+//
+// Subcollection: providers/{providerId}/services/{serviceId}
+// Fields:
+//   - serviceId: string (required, immutable)
+//   - providerId: string (required, immutable, == providerId)
+//   - name: string (required, 1..100 chars)
+//   - description: string (required, 0..400 chars)
+//   - price: number (required, > 0 and <= 1000000)
+//   - durationHours: int (required, 1..8)
+//   - isActive: bool (required)
+//
+// Subcollection: providers/{providerId}/availability/{dayOfWeek}
+// Document ID: MON | TUE | WED | THU | FRI | SAT | SUN
+// Fields:
+//   - providerId: string (required, immutable, == providerId)
+//   - dayOfWeek: string (required, immutable, in ['MON','TUE','WED','THU','FRI','SAT','SUN'])
+//   - isWorkingDay: bool (required)
+//   - startTime: string (required, matches ^[0-2][0-9]:[0-5][0-9]$)
+//   - endTime: string (required, matches ^[0-2][0-9]:[0-5][0-9]$)
+//
+// Collection: bookings
+// Document ID: {bookingId}
+// Fields:
+//   - bookingId: string (required, immutable)
+//   - customerId: string (required, immutable, == creator UID)
+//   - customerName: string (required, 1..100 chars)
+//   - providerId: string (required, immutable)
+//   - providerName: string (required, 1..120 chars)
+//   - serviceId: string (required, immutable)
+//   - serviceName: string (required, 1..100 chars)
+//   - price: number (required, immutable, > 0 and <= 1000000)
+//   - bookingDate: string (required, immutable, YYYY-MM-DD)
+//   - startTime: string (required, immutable, HH:mm)
+//   - endTime: string (required, immutable, HH:mm)
+//   - address: string (required, 10..300 chars)
+//   - contactNumber: string (required, matches ^09[0-9]{9}$)
+//   - notes: string (required, 0..500 chars)
+//   - status: string (required, in ['PENDING','CONFIRMED','DECLINED','CANCELLED','EXPIRED','COMPLETED'])
+//   - cancelReason: string (required, 0..300 chars)
+//   - createdAt: number (required, immutable, > 0)
+//   - updatedAt: number (required, > 0)
+//
+// Collection: scheduleDays
+// Document ID: {providerId}_{YYYY-MM-DD}
+// Fields (no PII):
+//   - scheduleId: string (required, immutable)
+//   - providerId: string (required, immutable)
+//   - date: string (required, immutable, YYYY-MM-DD)
+//   - busy: list<map> (required, <= 40 items)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default deny everything unless explicitly allowed below
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() <= 150 &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidMobile(mobile) {
+      return mobile is string && mobile.matches("^09\\d{9}$");
+    }
+
+    function isValidIsoDate(d) {
+      return d is string && d.matches("^\\d{4}-\\d{2}-\\d{2}$");
+    }
+
+    function isValidTime24(t) {
+      return t is string && t.matches("^[0-2]\\d:[0-5]\\d$");
+    }
+
+    function isValidBookingStatus(s) {
+      return s in ['PENDING', 'CONFIRMED', 'DECLINED', 'CANCELLED', 'EXPIRED', 'COMPLETED'];
+    }
+
+    function validStatusTransition(prev, next) {
+      return (prev == 'PENDING' && next in ['CONFIRMED', 'DECLINED', 'CANCELLED', 'EXPIRED']) ||
+             (prev == 'CONFIRMED' && next in ['COMPLETED', 'CANCELLED']);
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+    function isValidUser(data, userId) {
+      let allowed = ['userId', 'fullName', 'email', 'mobileNumber', 'role', 'createdAt'];
+      return hasOnlyAllowedFields(allowed) &&
+        hasRequiredFields(allowed) &&
+        data.userId == userId &&
+        isValidString(data.fullName, 1, 100) &&
+        isValidEmail(data.email) &&
+        isValidMobile(data.mobileNumber) &&
+        data.role in ['CUSTOMER', 'PROVIDER'] &&
+        data.createdAt is number && data.createdAt > 0;
+    }
+
+    function isValidProvider(data, providerId) {
+      let allowed = ['providerId', 'businessName', 'category', 'description', 'serviceArea', 'blockedDates', 'isActive'];
+      return hasOnlyAllowedFields(allowed) &&
+        hasRequiredFields(allowed) &&
+        data.providerId == providerId &&
+        isValidString(data.businessName, 1, 120) &&
+        isValidString(data.category, 1, 60) &&
+        isValidString(data.description, 0, 500) &&
+        isValidString(data.serviceArea, 1, 150) &&
+        data.blockedDates is list && data.blockedDates.size() <= 120 &&
+        data.isActive is bool;
+    }
+
+    function isValidService(data, providerId) {
+      let allowed = ['serviceId', 'providerId', 'name', 'description', 'price', 'durationHours', 'isActive'];
+      return hasOnlyAllowedFields(allowed) &&
+        hasRequiredFields(allowed) &&
+        isValidString(data.serviceId, 1, 80) &&
+        data.providerId == providerId &&
+        isValidString(data.name, 1, 100) &&
+        isValidString(data.description, 0, 400) &&
+        data.price is number && data.price > 0 && data.price <= 1000000 &&
+        data.durationHours is int && data.durationHours >= 1 && data.durationHours <= 8 &&
+        data.isActive is bool;
+    }
+
+    function isValidAvailability(data, providerId, dayOfWeek) {
+      let allowed = ['providerId', 'dayOfWeek', 'isWorkingDay', 'startTime', 'endTime'];
+      return hasOnlyAllowedFields(allowed) &&
+        hasRequiredFields(allowed) &&
+        data.providerId == providerId &&
+        data.dayOfWeek == dayOfWeek &&
+        dayOfWeek in ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'] &&
+        data.isWorkingDay is bool &&
+        isValidTime24(data.startTime) &&
+        isValidTime24(data.endTime);
+    }
+
+    function isValidBooking(data) {
+      let allowed = [
+        'bookingId', 'customerId', 'customerName', 'providerId', 'providerName',
+        'serviceId', 'serviceName', 'price', 'bookingDate', 'startTime', 'endTime',
+        'address', 'contactNumber', 'notes', 'status', 'cancelReason', 'createdAt', 'updatedAt'
+      ];
+      return hasOnlyAllowedFields(allowed) &&
+        hasRequiredFields(allowed) &&
+        isValidString(data.bookingId, 1, 80) &&
+        isValidString(data.customerId, 1, 128) &&
+        isValidString(data.customerName, 1, 100) &&
+        isValidString(data.providerId, 1, 128) &&
+        isValidString(data.providerName, 1, 120) &&
+        isValidString(data.serviceId, 1, 80) &&
+        isValidString(data.serviceName, 1, 100) &&
+        data.price is number && data.price > 0 && data.price <= 1000000 &&
+        isValidIsoDate(data.bookingDate) &&
+        isValidTime24(data.startTime) &&
+        isValidTime24(data.endTime) &&
+        isValidString(data.address, 10, 300) &&
+        isValidMobile(data.contactNumber) &&
+        isValidString(data.notes, 0, 500) &&
+        isValidBookingStatus(data.status) &&
+        isValidString(data.cancelReason, 0, 300) &&
+        data.createdAt is number && data.createdAt > 0 &&
+        data.updatedAt is number && data.updatedAt > 0;
+    }
+
+    function isValidScheduleDay(data) {
+      let allowed = ['scheduleId', 'providerId', 'date', 'busy'];
+      return hasOnlyAllowedFields(allowed) &&
+        hasRequiredFields(allowed) &&
+        isValidString(data.scheduleId, 1, 160) &&
+        isValidString(data.providerId, 1, 128) &&
+        isValidIsoDate(data.date) &&
+        data.busy is list && data.busy.size() <= 40;
+    }
+
+    // ===============================================================
+    // Collections & Access Control (BR-05, BR-06)
+    // ===============================================================
+
+    // Users: strictly private to the document owner (contains email/mobile PII)
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidUser(request.resource.data, userId);
+      allow update: if isOwner(userId) &&
+        isValidUser(request.resource.data, userId) &&
+        areImmutableFieldsUnchanged(['userId', 'role', 'createdAt']);
+      allow delete: if false;
+    }
+
+    // Providers: non-PII business profiles readable by authenticated users, editable only by owner
+    match /providers/{providerId} {
+      allow read: if isAuthenticated();
+      allow create: if isOwner(providerId) && isValidProvider(request.resource.data, providerId);
+      allow update: if isOwner(providerId) &&
+        isValidProvider(request.resource.data, providerId) &&
+        areImmutableFieldsUnchanged(['providerId']);
+      allow delete: if false;
+
+      match /services/{serviceId} {
+        allow read: if isAuthenticated();
+        allow create: if isOwner(providerId) && isValidService(request.resource.data, providerId);
+        allow update: if isOwner(providerId) &&
+          isValidService(request.resource.data, providerId) &&
+          areImmutableFieldsUnchanged(['serviceId', 'providerId']);
+        allow delete: if isOwner(providerId);
+      }
+
+      match /availability/{dayOfWeek} {
+        allow read: if isAuthenticated();
+        allow create: if isOwner(providerId) && isValidAvailability(request.resource.data, providerId, dayOfWeek);
+        allow update: if isOwner(providerId) &&
+          isValidAvailability(request.resource.data, providerId, dayOfWeek) &&
+          areImmutableFieldsUnchanged(['providerId', 'dayOfWeek']);
+        allow delete: if false;
+      }
+    }
+
+    // Bookings: readable/writable only by the customer or provider on that booking (BR-06)
+    match /bookings/{bookingId} {
+      allow read: if isAuthenticated() &&
+        (resource.data.customerId == request.auth.uid || resource.data.providerId == request.auth.uid);
+
+      allow create: if isAuthenticated() &&
+        isValidBooking(request.resource.data) &&
+        request.resource.data.customerId == request.auth.uid &&
+        request.resource.data.status == 'PENDING';
+
+      allow update: if isAuthenticated() &&
+        isValidBooking(request.resource.data) &&
+        (resource.data.customerId == request.auth.uid || resource.data.providerId == request.auth.uid) &&
+        areImmutableFieldsUnchanged([
+          'bookingId', 'customerId', 'providerId', 'serviceId',
+          'price', 'bookingDate', 'startTime', 'endTime', 'createdAt'
+        ]) &&
+        validStatusTransition(resource.data.status, request.resource.data.status) &&
+        (
+          // Customer may only cancel their own booking
+          (request.auth.uid == resource.data.customerId && request.resource.data.status == 'CANCELLED') ||
+          // Provider may confirm, decline, complete, or cancel (with reason when confirmed)
+          (request.auth.uid == resource.data.providerId &&
+            request.resource.data.status in ['CONFIRMED', 'DECLINED', 'COMPLETED', 'CANCELLED'])
+        );
+
+      allow delete: if false;
+    }
+
+    // ScheduleDays: non-PII occupied time slots used for atomic conflict-checking transactions
+    match /scheduleDays/{scheduleId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidScheduleDay(request.resource.data);
+      allow update: if isAuthenticated() &&
+        isValidScheduleDay(request.resource.data) &&
+        areImmutableFieldsUnchanged(['scheduleId', 'providerId', 'date']);
+      allow delete: if false;
+    }
+  }
+}

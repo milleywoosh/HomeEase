@@ -7,8 +7,9 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.example.homeease.R
 import com.example.homeease.adapter.BookingAdapter
-import com.example.homeease.data.SampleData
+import com.example.homeease.data.FirebaseRepository
 import com.example.homeease.databinding.ActivityMyBookingsBinding
+import com.example.homeease.model.Booking
 import com.example.homeease.ui.auth.LoginActivity
 import com.example.homeease.ui.shared.BookingDetailsActivity
 import com.example.homeease.ui.shared.ProfileActivity
@@ -20,10 +21,11 @@ class MyBookingsActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMyBookingsBinding
     private lateinit var adapter: BookingAdapter
     private var showUpcoming = true
+    private var cachedBookings: List<Booking> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (SampleData.currentUser == null) {
+        if (FirebaseRepository.currentUser == null) {
             startActivity(Intent(this, LoginActivity::class.java))
             finish()
             return
@@ -44,32 +46,47 @@ class MyBookingsActivity : AppCompatActivity() {
         binding.tabLayout.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
             override fun onTabSelected(tab: TabLayout.Tab) {
                 showUpcoming = tab.position == 0
-                loadBookings()
+                renderBookings()
             }
             override fun onTabUnselected(tab: TabLayout.Tab) = Unit
             override fun onTabReselected(tab: TabLayout.Tab) = Unit
         })
 
         setupBottomNav()
-        loadBookings()
+        loadBookingsFromFirebase()
     }
 
     override fun onResume() {
         super.onResume()
         if (::binding.isInitialized) {
             binding.bottomNav.selectedItemId = R.id.nav_bookings
-            SampleData.expireOverduePendingBookings()
-            loadBookings()
+            loadBookingsFromFirebase()
         }
     }
 
-    private fun loadBookings() {
-        val user = SampleData.currentUser ?: return
-        val all = SampleData.getBookingsForCustomer(user.userId)
+    private fun loadBookingsFromFirebase() {
+        val user = FirebaseRepository.currentUser ?: return
+        binding.tvEmptyBookings.text = "Loading bookings from Firestore..."
+        binding.tvEmptyBookings.visibility = View.VISIBLE
+
+        FirebaseRepository.readCustomerBookings(user.userId) { result ->
+            result.onSuccess { list ->
+                cachedBookings = list
+                renderBookings()
+            }.onFailure { err ->
+                cachedBookings = emptyList()
+                adapter.submitList(emptyList())
+                binding.tvEmptyBookings.text = "Failed to load bookings:\n${err.message}"
+                binding.tvEmptyBookings.visibility = View.VISIBLE
+            }
+        }
+    }
+
+    private fun renderBookings() {
         val filtered = if (showUpcoming) {
-            all.filter { it.status.occupiesSchedule }
+            cachedBookings.filter { it.status.occupiesSchedule }
         } else {
-            all.filter { it.status.isFinal }
+            cachedBookings.filter { it.status.isFinal }
         }
         adapter.submitList(filtered)
         binding.tvEmptyBookings.visibility = if (filtered.isEmpty()) View.VISIBLE else View.GONE
