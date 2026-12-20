@@ -16,11 +16,13 @@ import com.example.homeease.util.ConflictChecker
 import com.example.homeease.util.DateTimeUtils
 import com.example.homeease.util.IntentExtras
 import com.example.homeease.util.StatusUiHelper
+import com.google.firebase.firestore.ListenerRegistration
 
 class BookingDetailsActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityBookingDetailsBinding
     private lateinit var bookingId: String
+    private var bookingListener: ListenerRegistration? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -35,19 +37,31 @@ class BookingDetailsActivity : AppCompatActivity() {
             finish()
             return
         }
-
-        loadBookingFromFirebase()
     }
 
-    private fun loadBookingFromFirebase() {
-        FirebaseRepository.readBookingById(bookingId) { result ->
-            result.onSuccess { booking ->
-                renderBooking(booking)
-            }.onFailure { err ->
-                Toast.makeText(this, err.message ?: "Booking not found.", Toast.LENGTH_SHORT).show()
-                finish()
+    override fun onStart() {
+        super.onStart()
+        if (::bookingId.isInitialized && bookingId.isNotEmpty()) {
+            bookingListener?.remove()
+            bookingListener = FirebaseRepository.listenBookingById(bookingId) { result ->
+                result.onSuccess { booking ->
+                    val user = FirebaseRepository.currentUser
+                    if (user != null) {
+                        FirebaseRepository.expireOverduePendingBookings(user, listOf(booking))
+                    }
+                    renderBooking(booking)
+                }.onFailure { err ->
+                    Toast.makeText(this, err.message ?: "Booking not found.", Toast.LENGTH_SHORT).show()
+                    finish()
+                }
             }
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        bookingListener?.remove()
+        bookingListener = null
     }
 
     private fun renderBooking(booking: Booking) {
@@ -76,6 +90,8 @@ class BookingDetailsActivity : AppCompatActivity() {
             layoutProviderConfirmedActions.visibility = View.GONE
             btnCustomerCancel.visibility = View.GONE
             tvRuleHint.visibility = View.GONE
+
+            setActionButtonsEnabled(true)
 
             if (user.role == UserRole.PROVIDER && booking.providerId == user.userId) {
                 when (booking.status) {
@@ -114,6 +130,14 @@ class BookingDetailsActivity : AppCompatActivity() {
         }
     }
 
+    private fun setActionButtonsEnabled(enabled: Boolean) {
+        binding.btnAccept.isEnabled = enabled
+        binding.btnDecline.isEnabled = enabled
+        binding.btnMarkCompleted.isEnabled = enabled
+        binding.btnProviderCancel.isEnabled = enabled
+        binding.btnCustomerCancel.isEnabled = enabled
+    }
+
     private fun showFinalStateHint(status: BookingStatus) {
         binding.tvRuleHint.visibility = View.VISIBLE
         binding.tvRuleHint.text = "This booking is $status (final state, no further changes allowed \u2014 BR-05)."
@@ -122,12 +146,13 @@ class BookingDetailsActivity : AppCompatActivity() {
     private fun performStatusUpdate(booking: Booking, newStatus: BookingStatus, reason: String = "") {
         val user = FirebaseRepository.currentUser ?: return
         binding.tvActionMessage.visibility = View.GONE
+        setActionButtonsEnabled(false)
 
         FirebaseRepository.updateBookingStatus(user, booking, newStatus, reason) { result ->
-            result.onSuccess { updated ->
-                Toast.makeText(this, "Booking updated to $newStatus in Firestore.", Toast.LENGTH_SHORT).show()
-                renderBooking(updated)
+            result.onSuccess {
+                Toast.makeText(this, "Booking updated to $newStatus.", Toast.LENGTH_SHORT).show()
             }.onFailure { err ->
+                setActionButtonsEnabled(true)
                 binding.tvActionMessage.text = err.message ?: "Action not allowed."
                 binding.tvActionMessage.visibility = View.VISIBLE
             }

@@ -14,6 +14,7 @@ import com.example.homeease.model.ProviderProfile
 import com.example.homeease.ui.auth.LoginActivity
 import com.example.homeease.ui.shared.ProfileActivity
 import com.example.homeease.util.IntentExtras
+import com.google.firebase.firestore.ListenerRegistration
 
 class ProviderListActivity : AppCompatActivity() {
 
@@ -21,9 +22,10 @@ class ProviderListActivity : AppCompatActivity() {
     private lateinit var adapter: ProviderAdapter
     private var selectedCategory = "All"
 
+    private var providersListener: ListenerRegistration? = null
     private var allProviders: List<ProviderProfile> = emptyList()
-    private var startingPrices: MutableMap<String, Double> = mutableMapOf()
-    private var serviceNamesByProvider: MutableMap<String, List<String>> = mutableMapOf()
+    private val startingPrices: MutableMap<String, Double> = mutableMapOf()
+    private val serviceNamesByProvider: MutableMap<String, List<String>> = mutableMapOf()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -65,34 +67,49 @@ class ProviderListActivity : AppCompatActivity() {
         }
 
         setupBottomNav()
-        loadProvidersFromFirebase()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (::binding.isInitialized && FirebaseRepository.currentUser != null) {
+            startListeningProviders()
+        }
     }
 
     override fun onResume() {
         super.onResume()
         if (::binding.isInitialized) {
             binding.bottomNav.selectedItemId = R.id.nav_home
-            loadProvidersFromFirebase()
+            val user = FirebaseRepository.currentUser
+            if (user != null) {
+                binding.tvGreeting.text = "Hi, ${user.fullName.substringBefore(" ")}"
+            }
         }
     }
 
-    private fun loadProvidersFromFirebase() {
-        binding.tvEmptyProviders.text = "Loading providers from Firestore..."
-        binding.tvEmptyProviders.visibility = View.VISIBLE
+    override fun onStop() {
+        super.onStop()
+        providersListener?.remove()
+        providersListener = null
+    }
 
-        FirebaseRepository.readActiveProviders { result ->
+    private fun startListeningProviders() {
+        providersListener?.remove()
+        binding.progressProviders.visibility = View.VISIBLE
+        binding.tvEmptyProviders.visibility = View.GONE
+
+        providersListener = FirebaseRepository.listenActiveProviders { result ->
+            binding.progressProviders.visibility = View.GONE
             result.onSuccess { list ->
                 allProviders = list
                 startingPrices.clear()
                 serviceNamesByProvider.clear()
                 applyFilter()
 
-                // Fetch each provider's services for accurate starting price & search matching
                 for (provider in list) {
                     FirebaseRepository.readServices(provider.providerId, activeOnly = true) { svcResult ->
                         svcResult.onSuccess { services ->
-                            val minPrice = services.minOfOrNull { it.price } ?: 0.0
-                            startingPrices[provider.providerId] = minPrice
+                            startingPrices[provider.providerId] = services.minOfOrNull { it.price } ?: 0.0
                             serviceNamesByProvider[provider.providerId] = services.map { it.name }
                             applyFilter()
                         }
@@ -123,7 +140,7 @@ class ProviderListActivity : AppCompatActivity() {
         adapter.submitList(filtered, startingPrices.toMap())
         if (filtered.isEmpty()) {
             binding.tvEmptyProviders.text = if (allProviders.isEmpty()) {
-                "No providers registered in Firestore yet.\nLog out and create a Service Provider account to add one!"
+                "No providers registered yet.\nLog out and create a Service Provider account to add one!"
             } else {
                 "No providers match your search."
             }

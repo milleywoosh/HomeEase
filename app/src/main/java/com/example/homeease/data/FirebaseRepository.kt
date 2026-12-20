@@ -15,14 +15,16 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.firestore
 import java.util.UUID
 
 /**
- * Phase 2 — Firebase Foundation Repository
+ * HomeEase Firebase Repository (Phase 2 & Phase 3)
  *
- * Centralizes all Firebase Authentication and Cloud Firestore Create / Read / Update calls
- * so they are easy to locate and explain during Checkpoint 2 validation.
+ * Centralizes Firebase Authentication and full Cloud Firestore CRUD,
+ * real-time snapshot listeners, transactional conflict checking (BR-01),
+ * and overdue pending-request auto-expiry (BR-07).
  *
  * Firestore Collections:
  *   users/{uid}
@@ -44,19 +46,12 @@ object FirebaseRepository {
     var currentUser: User? = null
         private set
 
-    fun isSignedIn(): Boolean = auth.currentUser != null
-
     fun currentUid(): String? = auth.currentUser?.uid
 
     // =========================================================================
-    // 1. AUTHENTICATION & USER PROFILE (CREATE / READ)
+    // 1. AUTHENTICATION & USER PROFILE (CREATE / READ / UPDATE)
     // =========================================================================
 
-    /**
-     * CREATE: Registers a Firebase Auth user, then writes their profile to users/{uid}.
-     * If the role is PROVIDER, also initializes providers/{uid}, a starter service,
-     * and weekly availability (MON–SUN) in Firestore.
-     */
     fun registerUser(
         fullName: String,
         email: String,
@@ -96,7 +91,6 @@ object FirebaseRepository {
                     "createdAt" to user.createdAt
                 )
 
-                // Save profile document in users/{uid}
                 db.collection("users").document(uid)
                     .set(userMap)
                     .addOnSuccessListener {
@@ -128,9 +122,6 @@ object FirebaseRepository {
             }
     }
 
-    /**
-     * CREATE: Initializes a new provider's profile, one starter service, and 7 availability docs.
-     */
     private fun createInitialProviderSetup(
         uid: String,
         businessName: String,
@@ -181,9 +172,6 @@ object FirebaseRepository {
             .addOnFailureListener { err -> onResult(Result.failure(err)) }
     }
 
-    /**
-     * READ: Signs in with Firebase Auth and reads the user's role/profile from users/{uid}.
-     */
     fun loginUser(email: String, password: String, onResult: (Result<User>) -> Unit) {
         val cleanEmail = email.trim().lowercase()
         auth.signInWithEmailAndPassword(cleanEmail, password)
@@ -200,9 +188,6 @@ object FirebaseRepository {
             }
     }
 
-    /**
-     * READ: Fetches the signed-in user's profile document from users/{uid}.
-     */
     fun fetchUserProfile(uid: String, onResult: (Result<User>) -> Unit) {
         db.collection("users").document(uid)
             .get()
@@ -220,18 +205,52 @@ object FirebaseRepository {
             }
     }
 
+    /**
+     * UPDATE: Updates the current user's editable profile fields in users/{uid}
+     * while preserving immutable fields (userId, role, createdAt).
+     */
+    fun updateUserProfile(
+        fullName: String,
+        mobileNumber: String,
+        onResult: (Result<User>) -> Unit
+    ) {
+        val existing = currentUser
+        if (existing == null) {
+            onResult(Result.failure(IllegalStateException("Not signed in.")))
+            return
+        }
+        val updated = existing.copy(
+            fullName = fullName.trim(),
+            mobileNumber = mobileNumber.trim()
+        )
+        val userMap = hashMapOf(
+            "userId" to updated.userId,
+            "fullName" to updated.fullName,
+            "email" to updated.email,
+            "mobileNumber" to updated.mobileNumber,
+            "role" to updated.role.name,
+            "createdAt" to updated.createdAt
+        )
+        db.collection("users").document(updated.userId)
+            .set(userMap)
+            .addOnSuccessListener {
+                currentUser = updated
+                onResult(Result.success(updated))
+            }
+            .addOnFailureListener { err ->
+                onResult(Result.failure(err))
+            }
+    }
+
     fun logout() {
         auth.signOut()
         currentUser = null
     }
 
     // =========================================================================
-    // 2. PROVIDERS, SERVICES & AVAILABILITY (CREATE / READ / UPDATE)
+    // 2. PROVIDERS, SERVICES & AVAILABILITY (CREATE / READ / UPDATE / DELETE)
     // =========================================================================
 
-    /**
-     * READ: Retrieves all active providers from the Firestore `providers` collection.
-     */
     fun readActiveProviders(onResult: (Result<List<ProviderProfile>>) -> Unit) {
         db.collection("providers")
             .whereEqualTo("isActive", true)
@@ -243,6 +262,24 @@ object FirebaseRepository {
             }
             .addOnFailureListener { err ->
                 onResult(Result.failure(err))
+            }
+    }
+
+    /**
+     * REAL-TIME READ: Streams active providers so edits and new providers appear live.
+     */
+    fun listenActiveProviders(onResult: (Result<List<ProviderProfile>>) -> Unit): ListenerRegistration {
+        return db.collection("providers")
+            .whereEqualTo("isActive", true)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    onResult(Result.failure(error))
+                    return@addSnapshotListener
+                }
+                val list = snapshot?.documents?.mapNotNull { it.toProviderProfile() }
+                    ?.sortedBy { it.businessName.lowercase() }
+                    ?: emptyList()
+                onResult(Result.success(list))
             }
     }
 
@@ -278,9 +315,6 @@ object FirebaseRepository {
             .addOnFailureListener { err -> onResult(Result.failure(err)) }
     }
 
-    /**
-     * READ: Loads all services under providers/{providerId}/services.
-     */
     fun readServices(
         providerId: String,
         activeOnly: Boolean = true,
@@ -300,9 +334,6 @@ object FirebaseRepository {
             }
     }
 
-    /**
-     * CREATE / UPDATE: Writes a service under providers/{providerId}/services/{serviceId}.
-     */
     fun saveService(service: Service, onResult: (Result<Unit>) -> Unit) {
         val data = hashMapOf(
             "serviceId" to service.serviceId,
@@ -316,6 +347,17 @@ object FirebaseRepository {
         db.collection("providers").document(service.providerId)
             .collection("services").document(service.serviceId)
             .set(data)
+            .addOnSuccessListener { onResult(Result.success(Unit)) }
+            .addOnFailureListener { err -> onResult(Result.failure(err)) }
+    }
+
+    /**
+     * DELETE: Permanently removes a service from providers/{providerId}/services/{serviceId}.
+     */
+    fun deleteService(providerId: String, serviceId: String, onResult: (Result<Unit>) -> Unit) {
+        db.collection("providers").document(providerId)
+            .collection("services").document(serviceId)
+            .delete()
             .addOnSuccessListener { onResult(Result.success(Unit)) }
             .addOnFailureListener { err -> onResult(Result.failure(err)) }
     }
@@ -353,33 +395,26 @@ object FirebaseRepository {
     }
 
     // =========================================================================
-    // 3. SCHEDULE DAYS & BOOKINGS (TRANSACTIONAL CREATE / READ / UPDATE)
+    // 3. SCHEDULE DAYS & BOOKINGS (TRANSACTIONAL CRUD + REAL-TIME + BR-07)
     // =========================================================================
 
     private fun scheduleDocId(providerId: String, isoDate: String) = "${providerId}_$isoDate"
 
-    /**
-     * READ: Loads occupied time slots for a provider on a given date.
-     */
-    fun readBusySlots(
+    fun listenBusySlots(
         providerId: String,
         isoDate: String,
         onResult: (Result<List<BusySlot>>) -> Unit
-    ) {
-        db.collection("scheduleDays").document(scheduleDocId(providerId, isoDate))
-            .get()
-            .addOnSuccessListener { doc ->
-                onResult(Result.success(doc.toBusySlots()))
-            }
-            .addOnFailureListener { err ->
-                onResult(Result.failure(err))
+    ): ListenerRegistration {
+        return db.collection("scheduleDays").document(scheduleDocId(providerId, isoDate))
+            .addSnapshotListener { doc, error ->
+                if (error != null) {
+                    onResult(Result.failure(error))
+                    return@addSnapshotListener
+                }
+                onResult(Result.success(doc?.toBusySlots() ?: emptyList()))
             }
     }
 
-    /**
-     * CREATE: Saves a new Booking document in Firestore inside a transaction that checks
-     * scheduleDays/{providerId}_{date} with BR-01 (30-min travel buffer) to prevent double booking.
-     */
     fun createBooking(
         customer: User,
         provider: ProviderProfile,
@@ -487,9 +522,6 @@ object FirebaseRepository {
         }
     }
 
-    /**
-     * READ: Retrieves all bookings owned by a customer.
-     */
     fun readCustomerBookings(customerId: String, onResult: (Result<List<Booking>>) -> Unit) {
         db.collection("bookings")
             .whereEqualTo("customerId", customerId)
@@ -504,9 +536,24 @@ object FirebaseRepository {
             }
     }
 
-    /**
-     * READ: Retrieves all bookings assigned to a provider.
-     */
+    fun listenCustomerBookings(
+        customerId: String,
+        onResult: (Result<List<Booking>>) -> Unit
+    ): ListenerRegistration {
+        return db.collection("bookings")
+            .whereEqualTo("customerId", customerId)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    onResult(Result.failure(error))
+                    return@addSnapshotListener
+                }
+                val list = snapshot?.documents?.mapNotNull { it.toBooking() }
+                    ?.sortedWith(compareByDescending<Booking> { it.bookingDate }.thenByDescending { it.startTime })
+                    ?: emptyList()
+                onResult(Result.success(list))
+            }
+    }
+
     fun readProviderBookings(providerId: String, onResult: (Result<List<Booking>>) -> Unit) {
         db.collection("bookings")
             .whereEqualTo("providerId", providerId)
@@ -521,29 +568,60 @@ object FirebaseRepository {
             }
     }
 
-    /**
-     * READ: Retrieves a single booking document by ID.
-     */
-    fun readBookingById(bookingId: String, onResult: (Result<Booking>) -> Unit) {
-        db.collection("bookings").document(bookingId)
-            .get()
-            .addOnSuccessListener { doc ->
-                val booking = doc.toBooking()
+    fun listenProviderBookings(
+        providerId: String,
+        onResult: (Result<List<Booking>>) -> Unit
+    ): ListenerRegistration {
+        return db.collection("bookings")
+            .whereEqualTo("providerId", providerId)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    onResult(Result.failure(error))
+                    return@addSnapshotListener
+                }
+                val list = snapshot?.documents?.mapNotNull { it.toBooking() }
+                    ?.sortedWith(compareBy<Booking> { it.bookingDate }.thenBy { it.startTime })
+                    ?: emptyList()
+                onResult(Result.success(list))
+            }
+    }
+
+    fun listenBookingById(
+        bookingId: String,
+        onResult: (Result<Booking>) -> Unit
+    ): ListenerRegistration {
+        return db.collection("bookings").document(bookingId)
+            .addSnapshotListener { doc, error ->
+                if (error != null) {
+                    onResult(Result.failure(error))
+                    return@addSnapshotListener
+                }
+                val booking = doc?.toBooking()
                 if (booking != null) {
                     onResult(Result.success(booking))
                 } else {
                     onResult(Result.failure(IllegalStateException("Booking not found in Firestore.")))
                 }
             }
-            .addOnFailureListener { err ->
-                onResult(Result.failure(err))
-            }
     }
 
     /**
-     * UPDATE: Changes booking status with BR-05, BR-06, BR-08, and BR-01 checks,
-     * releasing the time slot from scheduleDays when declined/cancelled/expired.
+     * BR-07: Automatically expires any PENDING booking older than 12 hours or past its start time,
+     * freeing its occupied slot from scheduleDays inside a transaction.
      */
+    fun expireOverduePendingBookings(actor: User, bookings: List<Booking>) {
+        val now = System.currentTimeMillis()
+        val expiryMillis = ConflictChecker.PENDING_EXPIRY_HOURS * 60L * 60L * 1000L
+        for (booking in bookings) {
+            if (booking.status != BookingStatus.PENDING) continue
+            val startMillis = DateTimeUtils.dateTimeToEpochMillis(booking.bookingDate, booking.startTime)
+            val isOverdue = (now - booking.createdAt >= expiryMillis) || (now >= startMillis)
+            if (isOverdue) {
+                updateBookingStatus(actor, booking, BookingStatus.EXPIRED) { }
+            }
+        }
+    }
+
     fun updateBookingStatus(
         actor: User,
         booking: Booking,
@@ -587,7 +665,7 @@ object FirebaseRepository {
                     if (slot.bookingId == booking.bookingId) continue
                     if (ConflictChecker.hasTimeOverlap(startMin, endMin, slot.startMin, slot.endMin)) {
                         val range = "${DateTimeUtils.formatMinutesToDisplay(slot.startMin)} - ${DateTimeUtils.formatMinutesToDisplay(slot.endMin)}"
-                        throw IllegalStateException("Cannot accept — overlaps an existing booking ($range) with 30-min travel buffer.")
+                        throw IllegalStateException("Cannot accept \u2014 overlaps an existing booking ($range) with 30-min travel buffer.")
                     }
                 }
             }
@@ -639,7 +717,6 @@ object FirebaseRepository {
         )
     }
 
-    @Suppress("UNCHECKED_CAST")
     private fun DocumentSnapshot.toProviderProfile(): ProviderProfile? {
         val name = getString("businessName") ?: return null
         return ProviderProfile(

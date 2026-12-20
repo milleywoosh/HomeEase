@@ -77,6 +77,14 @@
             android:orientation="vertical"
             android:padding="16dp">
 
+            <ProgressBar
+                android:id="@+id/progressDashboard"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_horizontal"
+                android:layout_marginBottom="10dp"
+                android:visibility="gone" />
+
             <TextView
                 android:id="@+id/tvAcceptConflictBanner"
                 android:layout_width="match_parent"

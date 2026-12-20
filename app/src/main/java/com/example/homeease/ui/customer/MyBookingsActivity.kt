@@ -10,11 +10,14 @@ import com.example.homeease.adapter.BookingAdapter
 import com.example.homeease.data.FirebaseRepository
 import com.example.homeease.databinding.ActivityMyBookingsBinding
 import com.example.homeease.model.Booking
+import com.example.homeease.model.BookingStatus
 import com.example.homeease.ui.auth.LoginActivity
 import com.example.homeease.ui.shared.BookingDetailsActivity
 import com.example.homeease.ui.shared.ProfileActivity
 import com.example.homeease.util.IntentExtras
+import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.tabs.TabLayout
+import com.google.firebase.firestore.ListenerRegistration
 
 class MyBookingsActivity : AppCompatActivity() {
 
@@ -22,6 +25,8 @@ class MyBookingsActivity : AppCompatActivity() {
     private lateinit var adapter: BookingAdapter
     private var showUpcoming = true
     private var cachedBookings: List<Booking> = emptyList()
+    private var lastStatuses: Map<String, BookingStatus> = emptyMap()
+    private var bookingsListener: ListenerRegistration? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -53,25 +58,56 @@ class MyBookingsActivity : AppCompatActivity() {
         })
 
         setupBottomNav()
-        loadBookingsFromFirebase()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (::binding.isInitialized && FirebaseRepository.currentUser != null) {
+            startListeningBookings()
+        }
     }
 
     override fun onResume() {
         super.onResume()
         if (::binding.isInitialized) {
             binding.bottomNav.selectedItemId = R.id.nav_bookings
-            loadBookingsFromFirebase()
         }
     }
 
-    private fun loadBookingsFromFirebase() {
-        val user = FirebaseRepository.currentUser ?: return
-        binding.tvEmptyBookings.text = "Loading bookings from Firestore..."
-        binding.tvEmptyBookings.visibility = View.VISIBLE
+    override fun onStop() {
+        super.onStop()
+        bookingsListener?.remove()
+        bookingsListener = null
+    }
 
-        FirebaseRepository.readCustomerBookings(user.userId) { result ->
+    private fun startListeningBookings() {
+        val user = FirebaseRepository.currentUser ?: return
+        bookingsListener?.remove()
+        binding.progressBookings.visibility = View.VISIBLE
+        binding.tvEmptyBookings.visibility = View.GONE
+
+        bookingsListener = FirebaseRepository.listenCustomerBookings(user.userId) { result ->
+            binding.progressBookings.visibility = View.GONE
             result.onSuccess { list ->
+                // FR-10: In-app live status change notification
+                if (lastStatuses.isNotEmpty()) {
+                    val changed = list.firstOrNull { booking ->
+                        val prev = lastStatuses[booking.bookingId]
+                        prev != null && prev != booking.status
+                    }
+                    if (changed != null) {
+                        Snackbar.make(
+                            binding.root,
+                            "${changed.providerName}: ${changed.serviceName} is now ${changed.status}",
+                            Snackbar.LENGTH_LONG
+                        ).show()
+                    }
+                }
+                lastStatuses = list.associate { it.bookingId to it.status }
+
                 cachedBookings = list
+                // BR-07: Auto-expire overdue PENDING bookings
+                FirebaseRepository.expireOverduePendingBookings(user, list)
                 renderBookings()
             }.onFailure { err ->
                 cachedBookings = emptyList()

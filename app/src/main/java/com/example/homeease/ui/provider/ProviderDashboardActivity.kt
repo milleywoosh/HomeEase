@@ -25,7 +25,9 @@ import com.example.homeease.util.ConflictChecker
 import com.example.homeease.util.DateTimeUtils
 import com.example.homeease.util.IntentExtras
 import com.google.android.material.datepicker.MaterialDatePicker
+import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.tabs.TabLayout
+import com.google.firebase.firestore.ListenerRegistration
 
 class ProviderDashboardActivity : AppCompatActivity() {
 
@@ -38,6 +40,8 @@ class ProviderDashboardActivity : AppCompatActivity() {
     private var providerProfile: ProviderProfile? = null
     private var availabilityList: List<Availability> = emptyList()
     private var allBookings: List<Booking> = emptyList()
+    private var knownPendingIds: Set<String>? = null
+    private var bookingsListener: ListenerRegistration? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -90,18 +94,29 @@ class ProviderDashboardActivity : AppCompatActivity() {
         binding.cardScheduleDate.setOnClickListener { openScheduleDatePicker() }
 
         setupBottomNav()
-        refreshAllFromFirebase()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (::binding.isInitialized && FirebaseRepository.currentUser != null) {
+            refreshMetaAndStartListener()
+        }
     }
 
     override fun onResume() {
         super.onResume()
         if (::binding.isInitialized) {
             binding.bottomNav.selectedItemId = R.id.nav_dashboard
-            refreshAllFromFirebase()
         }
     }
 
-    private fun refreshAllFromFirebase() {
+    override fun onStop() {
+        super.onStop()
+        bookingsListener?.remove()
+        bookingsListener = null
+    }
+
+    private fun refreshMetaAndStartListener() {
         val user = FirebaseRepository.currentUser ?: return
 
         FirebaseRepository.readProviderById(user.userId) { result ->
@@ -117,12 +132,31 @@ class ProviderDashboardActivity : AppCompatActivity() {
             renderScheduleTab()
         }
 
-        FirebaseRepository.readProviderBookings(user.userId) { result ->
+        bookingsListener?.remove()
+        binding.progressDashboard.visibility = View.VISIBLE
+
+        bookingsListener = FirebaseRepository.listenProviderBookings(user.userId) { result ->
+            binding.progressDashboard.visibility = View.GONE
             result.onSuccess { bookings ->
-                allBookings = bookings
                 val pending = bookings.filter { it.status == BookingStatus.PENDING }
                 val confirmed = bookings.filter { it.status == BookingStatus.CONFIRMED }
 
+                // In-app alert when a new incoming PENDING request arrives live
+                val newPendingIds = pending.map { it.bookingId }.toSet()
+                val prev = knownPendingIds
+                if (prev != null && newPendingIds.any { it !in prev }) {
+                    val newest = pending.firstOrNull { it.bookingId !in prev }
+                    if (newest != null) {
+                        Snackbar.make(
+                            binding.root,
+                            "New request from ${newest.customerName} (${newest.serviceName})",
+                            Snackbar.LENGTH_LONG
+                        ).show()
+                    }
+                }
+                knownPendingIds = newPendingIds
+
+                allBookings = bookings
                 binding.tabLayout.getTabAt(0)?.text = "Requests (${pending.size})"
 
                 requestAdapter.submitList(pending)
@@ -131,6 +165,8 @@ class ProviderDashboardActivity : AppCompatActivity() {
                 confirmedAdapter.submitList(confirmed)
                 binding.tvEmptyConfirmed.visibility = if (confirmed.isEmpty()) View.VISIBLE else View.GONE
 
+                // BR-07: Auto-expire overdue PENDING bookings
+                FirebaseRepository.expireOverduePendingBookings(user, bookings)
                 renderScheduleTab()
             }.onFailure { err ->
                 Toast.makeText(this, "Failed to load bookings: ${err.message}", Toast.LENGTH_SHORT).show()
@@ -214,7 +250,6 @@ class ProviderDashboardActivity : AppCompatActivity() {
         FirebaseRepository.updateBookingStatus(user, booking, BookingStatus.CONFIRMED) { result ->
             result.onSuccess {
                 Toast.makeText(this, "Accepted ${booking.customerName}'s booking!", Toast.LENGTH_SHORT).show()
-                refreshAllFromFirebase()
             }.onFailure { err ->
                 binding.tvAcceptConflictBanner.text = err.message ?: "Schedule conflict detected!"
                 binding.tvAcceptConflictBanner.visibility = View.VISIBLE
@@ -233,7 +268,6 @@ class ProviderDashboardActivity : AppCompatActivity() {
                     result.onSuccess {
                         Toast.makeText(this, "Request declined. Slot released.", Toast.LENGTH_SHORT).show()
                         binding.tvAcceptConflictBanner.visibility = View.GONE
-                        refreshAllFromFirebase()
                     }.onFailure { err ->
                         Toast.makeText(this, err.message ?: "Unable to decline.", Toast.LENGTH_SHORT).show()
                     }
@@ -246,10 +280,10 @@ class ProviderDashboardActivity : AppCompatActivity() {
     private fun openScheduleDatePicker() {
         val picker = MaterialDatePicker.Builder.datePicker()
             .setTitleText("View daily schedule")
-            .setSelection(DateTimeUtils.isoDateToMillis(selectedScheduleDate))
+            .setSelection(DateTimeUtils.isoDateToPickerMillis(selectedScheduleDate))
             .build()
         picker.addOnPositiveButtonClickListener { millis ->
-            selectedScheduleDate = DateTimeUtils.millisToIsoDate(millis)
+            selectedScheduleDate = DateTimeUtils.pickerMillisToIsoDate(millis)
             renderScheduleTab()
         }
         picker.show(supportFragmentManager, "SCHEDULE_DATE_PICKER")

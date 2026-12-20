@@ -171,7 +171,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:text="Sign in with a registered Firebase account, or tap Create Account to register as a Customer or Service Provider."
+                    android:text="Quick-fill sample emails (register them once via Create Account if new):"
                     android:textColor="@color/text_secondary"
                     android:textSize="12sp" />
 

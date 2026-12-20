@@ -5,11 +5,17 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 object DateTimeUtils {
 
     private val isoDateFormat: SimpleDateFormat
         get() = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+
+    private val utcIsoDateFormat: SimpleDateFormat
+        get() = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
 
     private val displayDateFormat: SimpleDateFormat
         get() = SimpleDateFormat("EEE, MMM d, yyyy", Locale.US)
@@ -47,19 +53,27 @@ object DateTimeUtils {
         return isoDateFormat.format(cal.time)
     }
 
-    fun millisToIsoDate(millis: Long): String {
-        val cal = Calendar.getInstance()
-        cal.timeInMillis = millis
-        return isoDateFormat.format(cal.time)
+    /**
+     * Converts MaterialDatePicker UTC milliseconds to "yyyy-MM-dd" safely across timezones.
+     */
+    fun pickerMillisToIsoDate(utcMillis: Long): String {
+        return utcIsoDateFormat.format(Date(utcMillis))
     }
 
-    fun isoDateToMillis(isoDate: String): Long {
+    /**
+     * Converts "yyyy-MM-dd" to UTC midnight milliseconds expected by MaterialDatePicker.
+     */
+    fun isoDateToPickerMillis(isoDate: String): Long {
         return try {
-            isoDateFormat.parse(isoDate)?.time ?: System.currentTimeMillis()
+            utcIsoDateFormat.parse(isoDate)?.time ?: System.currentTimeMillis()
         } catch (_: Exception) {
             System.currentTimeMillis()
         }
     }
+
+    fun millisToIsoDate(millis: Long): String = pickerMillisToIsoDate(millis)
+
+    fun isoDateToMillis(isoDate: String): Long = isoDateToPickerMillis(isoDate)
 
     fun formatDisplayDate(isoDate: String): String {
         return try {
@@ -148,7 +162,7 @@ object DateTimeUtils {
             set(Calendar.MILLISECOND, 0)
         }
         val targetCal = Calendar.getInstance().apply {
-            timeInMillis = isoDateToMillis(isoDate)
+            timeInMillis = isoDateFormat.parse(isoDate)?.time ?: System.currentTimeMillis()
             set(Calendar.HOUR_OF_DAY, 0)
             set(Calendar.MINUTE, 0)
             set(Calendar.SECOND, 0)

@@ -290,6 +290,8 @@ service cloud.firestore {
         ]) &&
         validStatusTransition(resource.data.status, request.resource.data.status) &&
         (
+          // Either party may mark an overdue PENDING booking as EXPIRED (BR-07)
+          (resource.data.status == 'PENDING' && request.resource.data.status == 'EXPIRED') ||
           // Customer may only cancel their own booking
           (request.auth.uid == resource.data.customerId && request.resource.data.status == 'CANCELLED') ||
           // Provider may confirm, decline, complete, or cancel (with reason when confirmed)

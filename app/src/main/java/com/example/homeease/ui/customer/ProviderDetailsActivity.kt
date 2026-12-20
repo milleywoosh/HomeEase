@@ -23,6 +23,7 @@ import com.example.homeease.util.StatusUiHelper
 import com.google.android.material.datepicker.CalendarConstraints
 import com.google.android.material.datepicker.DateValidatorPointForward
 import com.google.android.material.datepicker.MaterialDatePicker
+import com.google.firebase.firestore.ListenerRegistration
 
 class ProviderDetailsActivity : AppCompatActivity() {
 
@@ -33,6 +34,7 @@ class ProviderDetailsActivity : AppCompatActivity() {
     private var availabilityList: List<Availability> = emptyList()
     private var busySlots: List<BusySlot> = emptyList()
     private lateinit var slotAdapter: TimeSlotAdapter
+    private var busySlotsListener: ListenerRegistration? = null
 
     private var selectedService: Service? = null
     private var selectedDate: String = DateTimeUtils.dateOffsetFromToday(1)
@@ -47,7 +49,7 @@ class ProviderDetailsActivity : AppCompatActivity() {
                 binding.layoutConflictBanner.visibility = View.VISIBLE
                 binding.tvConflictBannerText.text = conflictMsg
                 selectedStartTime = null
-                loadBusySlotsAndRender()
+                attachBusySlotsListener()
             }
         }
     }
@@ -86,15 +88,21 @@ class ProviderDetailsActivity : AppCompatActivity() {
         loadProviderDataFromFirebase()
     }
 
-    override fun onResume() {
-        super.onResume()
+    override fun onStart() {
+        super.onStart()
         if (::providerId.isInitialized && provider != null) {
-            loadBusySlotsAndRender()
+            attachBusySlotsListener()
         }
     }
 
+    override fun onStop() {
+        super.onStop()
+        busySlotsListener?.remove()
+        busySlotsListener = null
+    }
+
     private fun loadProviderDataFromFirebase() {
-        binding.tvNoSlotsMessage.text = "Loading provider schedule from Firestore..."
+        binding.tvNoSlotsMessage.text = "Loading provider schedule..."
         binding.tvNoSlotsMessage.visibility = View.VISIBLE
 
         FirebaseRepository.readProviderById(providerId) { provResult ->
@@ -118,7 +126,7 @@ class ProviderDetailsActivity : AppCompatActivity() {
                     FirebaseRepository.readAvailability(providerId) { availResult ->
                         availabilityList = availResult.getOrDefault(emptyList())
                         bindWorkingHoursSummary()
-                        loadBusySlotsAndRender()
+                        attachBusySlotsListener()
                     }
                 }
             }.onFailure { err ->
@@ -153,10 +161,18 @@ class ProviderDetailsActivity : AppCompatActivity() {
         }
     }
 
-    private fun loadBusySlotsAndRender() {
-        FirebaseRepository.readBusySlots(providerId, selectedDate) { result ->
-            busySlots = result.getOrDefault(emptyList())
-            renderSlots()
+    private fun attachBusySlotsListener() {
+        busySlotsListener?.remove()
+        busySlotsListener = FirebaseRepository.listenBusySlots(providerId, selectedDate) { result ->
+            result.onSuccess { slots ->
+                busySlots = slots
+                val prevSelected = selectedStartTime
+                renderSlots()
+                if (prevSelected != null && selectedStartTime == null) {
+                    binding.layoutConflictBanner.visibility = View.VISIBLE
+                    binding.tvConflictBannerText.text = "That slot was just booked. Please choose another available time."
+                }
+            }
         }
     }
 
@@ -173,15 +189,15 @@ class ProviderDetailsActivity : AppCompatActivity() {
         val picker = MaterialDatePicker.Builder.datePicker()
             .setTitleText("Select booking date (up to 30 days ahead)")
             .setCalendarConstraints(constraints)
-            .setSelection(DateTimeUtils.isoDateToMillis(selectedDate))
+            .setSelection(DateTimeUtils.isoDateToPickerMillis(selectedDate))
             .build()
 
         picker.addOnPositiveButtonClickListener { millis ->
-            selectedDate = DateTimeUtils.millisToIsoDate(millis)
+            selectedDate = DateTimeUtils.pickerMillisToIsoDate(millis)
             binding.tvSelectedDate.text = DateTimeUtils.formatDisplayDate(selectedDate)
             selectedStartTime = null
             binding.layoutConflictBanner.visibility = View.GONE
-            loadBusySlotsAndRender()
+            attachBusySlotsListener()
         }
         picker.show(supportFragmentManager, "DATE_PICKER")
     }

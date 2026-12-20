@@ -132,4 +132,53 @@ class ConflictCheckerTest {
             )
         )
     }
+
+    @Test
+    fun br04_rejectsDatesBeyond30Days() {
+        val tooFar = DateTimeUtils.dateOffsetFromToday(35)
+        val avail = fullWeekHours.copy(dayOfWeek = DateTimeUtils.dayOfWeekKey(tooFar))
+        val result = ConflictChecker.checkBookingConflict(
+            provider = provider,
+            availability = avail,
+            bookingDate = tooFar,
+            startMin = 600,
+            durationHours = 2,
+            busySlots = emptyList()
+        )
+        assertTrue(result.hasConflict)
+        assertEquals(SlotState.TOO_SOON, result.state)
+    }
+
+    @Test
+    fun br08_customerCancelCutoffEnforced() {
+        val tomorrow = DateTimeUtils.dateOffsetFromToday(1)
+        val futureBooking = Booking(
+            bookingId = "bk_f1",
+            customerId = "c1",
+            customerName = "Maria",
+            providerId = "prov_test",
+            providerName = "CleanPro Cebu",
+            serviceId = "s1",
+            serviceName = "Home Cleaning",
+            price = 800.0,
+            bookingDate = tomorrow,
+            startTime = "14:00",
+            endTime = "16:00",
+            address = "Lahug, Cebu City",
+            contactNumber = "09171234567",
+            status = BookingStatus.CONFIRMED
+        )
+        assertTrue(ConflictChecker.canCustomerCancel(futureBooking))
+
+        val startMillis = DateTimeUtils.dateTimeToEpochMillis(tomorrow, "14:00")
+        val oneHourBefore = startMillis - 60L * 60L * 1000L
+        assertFalse(ConflictChecker.canCustomerCancel(futureBooking, nowMillis = oneHourBefore))
+    }
+
+    @Test
+    fun dateTimeUtils_utcPickerRoundTripIsStable() {
+        val sample = DateTimeUtils.dateOffsetFromToday(5)
+        val millis = DateTimeUtils.isoDateToPickerMillis(sample)
+        assertEquals(sample, DateTimeUtils.pickerMillisToIsoDate(millis))
+    }
 }

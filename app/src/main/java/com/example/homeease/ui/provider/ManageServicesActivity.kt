@@ -7,6 +7,7 @@ import android.widget.ArrayAdapter
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.example.homeease.R
 import com.example.homeease.adapter.AvailabilityAdapter
@@ -129,7 +130,10 @@ class ManageServicesActivity : AppCompatActivity() {
                         FirebaseRepository.saveProviderProfile(updated) { res ->
                             res.onSuccess {
                                 binding.tvRuleAlert.visibility = View.GONE
+                                Toast.makeText(context, "Unblocked ${DateTimeUtils.formatShortDate(isoDate)}.", Toast.LENGTH_SHORT).show()
                                 refreshFromFirebase()
+                            }.onFailure { err ->
+                                Toast.makeText(context, err.message ?: "Failed to unblock date.", Toast.LENGTH_SHORT).show()
                             }
                         }
                     }
@@ -175,7 +179,7 @@ class ManageServicesActivity : AppCompatActivity() {
                 )
                 FirebaseRepository.saveProviderProfile(updated) { res ->
                     res.onSuccess {
-                        Toast.makeText(this, "Profile saved to Firestore.", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, "Profile saved.", Toast.LENGTH_SHORT).show()
                         refreshFromFirebase()
                         dialog.dismiss()
                     }.onFailure { err ->
@@ -201,14 +205,29 @@ class ManageServicesActivity : AppCompatActivity() {
             dialogBinding.etDuration.setText(existing.durationHours.toString())
         }
 
-        val dialog = AlertDialog.Builder(this)
+        val builder = AlertDialog.Builder(this)
             .setTitle(if (existing == null) "Add Service" else "Edit Service")
             .setView(dialogBinding.root)
             .setPositiveButton("Save", null)
             .setNegativeButton("Cancel", null)
-            .create()
 
+        if (existing != null) {
+            builder.setNeutralButton("Delete", null)
+        }
+
+        val dialog = builder.create()
         dialog.setOnShowListener {
+            // Color Delete button red and ask confirmation (full CRUD Delete)
+            if (existing != null) {
+                dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.apply {
+                    setTextColor(ContextCompat.getColor(this@ManageServicesActivity, R.color.error))
+                    setOnClickListener {
+                        dialog.dismiss()
+                        confirmDeleteService(existing)
+                    }
+                }
+            }
+
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 dialogBinding.tilName.error = null
                 dialogBinding.tilPrice.error = null
@@ -247,7 +266,7 @@ class ManageServicesActivity : AppCompatActivity() {
 
                 FirebaseRepository.saveService(service) { res ->
                     res.onSuccess {
-                        Toast.makeText(this, "Service saved to Firestore.", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, "Service saved.", Toast.LENGTH_SHORT).show()
                         refreshFromFirebase()
                         dialog.dismiss()
                     }.onFailure { err ->
@@ -257,6 +276,36 @@ class ManageServicesActivity : AppCompatActivity() {
             }
         }
         dialog.show()
+    }
+
+    private fun confirmDeleteService(service: Service) {
+        val activeBookingExists = providerBookings.any {
+            it.serviceId == service.serviceId && it.status.occupiesSchedule
+        }
+        if (activeBookingExists) {
+            Toast.makeText(
+                this,
+                "Cannot delete '${service.name}' while it has active bookings. Toggle it inactive instead.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Delete Service")
+            .setMessage("Permanently delete '${service.name}' from Firestore? This cannot be undone.")
+            .setPositiveButton("Delete") { _, _ ->
+                FirebaseRepository.deleteService(service.providerId, service.serviceId) { res ->
+                    res.onSuccess {
+                        Toast.makeText(this, "Deleted '${service.name}'.", Toast.LENGTH_SHORT).show()
+                        refreshFromFirebase()
+                    }.onFailure { err ->
+                        Toast.makeText(this, err.message ?: "Failed to delete service.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun openBlockDatePicker() {
@@ -275,7 +324,7 @@ class ManageServicesActivity : AppCompatActivity() {
             .build()
 
         picker.addOnPositiveButtonClickListener { millis ->
-            val isoDate = DateTimeUtils.millisToIsoDate(millis)
+            val isoDate = DateTimeUtils.pickerMillisToIsoDate(millis)
             if (ConflictChecker.hasConfirmedBookingOnDate(providerBookings, p.providerId, isoDate)) {
                 binding.tvRuleAlert.text = "Cannot block ${DateTimeUtils.formatDisplayDate(isoDate)} because there is a CONFIRMED booking on that date (BR-09)."
                 binding.tvRuleAlert.visibility = View.VISIBLE
@@ -355,7 +404,7 @@ class ManageServicesActivity : AppCompatActivity() {
 
                 FirebaseRepository.saveAvailability(updated) { res ->
                     res.onSuccess {
-                        Toast.makeText(this, "$dayTitle hours saved to Firestore.", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, "$dayTitle hours updated.", Toast.LENGTH_SHORT).show()
                         refreshFromFirebase()
                         dialog.dismiss()
                     }.onFailure { err ->
