@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Brand Palette: Clean Teal-Slate Home Services -->
+    <color name="primary">#146C61</color>
+    <color name="primary_dark">#0E4F47</color>
+    <color name="primary_light">#E0F2F0</color>
+    <color name="primary_container">#CBEAE5</color>
+    <color name="on_primary">#FFFFFF</color>
+    <color name="on_primary_container">#0A3B35</color>
+
+    <color name="secondary">#2B3A42</color>
+    <color name="secondary_light">#EEF2F5</color>
+    <color name="accent">#E67E22</color>
+
+    <!-- Surfaces & Text -->
+    <color name="background">#F6F8F8</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="surface_muted">#EEF1F1</color>
+    <color name="divider">#DCE3E2</color>
+    <color name="text_primary">#1C2625</color>
+    <color name="text_secondary">#5B6B69</color>
+    <color name="text_hint">#8A9896</color>
+
+    <!-- Status Colors -->
+    <color name="status_pending_bg">#FFF4E0</color>
+    <color name="status_pending_text">#A45D00</color>
+    <color name="status_confirmed_bg">#E0F2EC</color>
+    <color name="status_confirmed_text">#0D6B4F</color>
+    <color name="status_declined_bg">#FDEAEA</color>
+    <color name="status_declined_text">#B3261E</color>
+    <color name="status_cancelled_bg">#EFEFF0</color>
+    <color name="status_cancelled_text">#52585D</color>
+    <color name="status_expired_bg">#F3ECE8</color>
+    <color name="status_expired_text">#7A5342</color>
+    <color name="status_completed_bg">#E5EEFB</color>
+    <color name="status_completed_text">#1D4ED8</color>
+
+    <!-- Slot & Conflict Alert Colors -->
+    <color name="slot_available_bg">#FFFFFF</color>
+    <color name="slot_available_stroke">#146C61</color>
+    <color name="slot_selected_bg">#1C2625</color>
+    <color name="slot_selected_text">#FFFFFF</color>
+    <color name="slot_unavailable_bg">#E8ECEC</color>
+    <color name="slot_unavailable_text">#95A19F</color>
+    <color name="slot_buffer_bg">#FFF3E0</color>
+    <color name="slot_buffer_text">#9A5B00</color>
+
+    <color name="error">#B3261E</color>
+    <color name="error_bg">#FDECEA</color>
+    <color name="error_stroke">#C93B32</color>
+
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+</resources>

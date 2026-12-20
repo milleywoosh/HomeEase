@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <application
+        android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.HomeEase"
+        tools:targetApi="31">
+
+        <!-- Entry Point: Screen 1 - Login -->
+        <activity
+            android:name=".ui.auth.LoginActivity"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Screen 2 - Register -->
+        <activity
+            android:name=".ui.auth.RegisterActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- Screen 3 - Provider List (Customer Home) -->
+        <activity
+            android:name=".ui.customer.ProviderListActivity"
+            android:exported="false" />
+
+        <!-- Screen 4 - Provider Details & Time Slots -->
+        <activity
+            android:name=".ui.customer.ProviderDetailsActivity"
+            android:exported="false" />
+
+        <!-- Screen 5 - Booking Form -->
+        <activity
+            android:name=".ui.customer.BookingFormActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- Screen 6 - My Bookings -->
+        <activity
+            android:name=".ui.customer.MyBookingsActivity"
+            android:exported="false" />
+
+        <!-- Screen 7 - Booking Details (Shared) -->
+        <activity
+            android:name=".ui.shared.BookingDetailsActivity"
+            android:exported="false" />
+
+        <!-- Screen 8 - Provider Dashboard -->
+        <activity
+            android:name=".ui.provider.ProviderDashboardActivity"
+            android:exported="false" />
+
+        <!-- Screen 9 - Manage Services & Availability -->
+        <activity
+            android:name=".ui.provider.ManageServicesActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- Shared Profile Tab (Logout returns to Login) -->
+        <activity
+            android:name=".ui.shared.ProfileActivity"
+            android:exported="false" />
+
+    </application>
+
+</manifest>
